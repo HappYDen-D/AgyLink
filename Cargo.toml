@@ -1,0 +1,39 @@
+[package]
+name = "agy-link"
+version = "0.2.0"
+edition = "2021"
+description = "Open-source local selective router and eligibility patcher for Antigravity on Windows (no system VPN, no admin rights)"
+
+[dependencies]
+base64 = "0.22"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+png = "0.17"
+regex = "1.11"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "http2", "json"] }
+rfd = "0.15"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.44", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tray-icon = "0.19"
+webpki-roots = "0.26"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true

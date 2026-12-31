@@ -1,0 +1,6 @@
+/target
+/assets/v2/
+/assets/mascot_*.png
+/assets/v3/agy_*.png
+*.agybak
+*.log
