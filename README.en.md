@@ -29,10 +29,20 @@
 
 <p>
   <a href="https://github.com/HappYDen-D/AgyLink/releases/latest/download/agy-link.exe">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD%20AGY--LINK.EXE%20(v0.2.0)-20df9f?style=for-the-badge&labelColor=0a0d12" alt="Download agy-link.exe" height="36" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD%20AGY--LINK.EXE%20(v0.3.0)-20df9f?style=for-the-badge&labelColor=0a0d12" alt="Download agy-link.exe" height="36" />
   </a>
 </p>
 
+</div>
+
+---
+
+## 🖥 Route Switchboard Interface
+
+<div align="center">
+  <img src="assets/github/preview_ui.png" alt="AgyLink v0.3.0 — Route Switchboard UI" width="100%" />
+  <br />
+  <sub><b>v0.3.0</b> Switchboard: segmented pool &amp; client health bars, 2×2 client cards, 4-tier failover strip with 24 interactive nodes, and the live Agy companion dock.</sub>
 </div>
 
 ---
@@ -48,18 +58,14 @@
 
 ## ⚡ 4-Tier Failover Architecture
 
-```mermaid
-flowchart LR
-    APP["Antigravity / agy CLI<br/>(AG_LS_PROXY)"] --> PROXY["AgyLink Local Proxy<br/>127.0.0.1:53129"]
+All traffic from `Antigravity` / `agy` enters the local proxy (`127.0.0.1:53129`): OAuth, GitHub, MCP, and everything else goes **directly (`DIRECT`)**, while the 5 Google AI domains pass through `GateDialer` with transparent **TLS `ClientHello` Replay** (up to 4 attempts, **zero MITM**):
 
-    PROXY -->|"OAuth / GitHub / MCP / everything else"| DIRECT["DIRECT"]
-    PROXY -->|"5 Google AI domains"| DIAL["GateDialer + TLS ClientHello Replay<br/>(Zero MITM · up to 4 attempts)"]
-
-    DIAL --> T1["Tier 1 · Custom Upstreams<br/>http / https / socks5h / socks4a / sni"]
-    T1 -.->|"if unset or failed"| T2["Tier 2 · 24 SmartDNS / SNI Nodes<br/>DoH · DoT · UDP · [4/4] per-host verified"]
-    T2 -.->|"if blocked"| T3["Tier 3 · Local VPN Auto-Detect<br/>20 ports (v2rayN / Hiddify / Clash / WARP / Tor)"]
-    T3 -.->|"if no VPN"| T4["Tier 4 · Emergency Multi-Port Proxies<br/>Google-TLS verified HTTP / SOCKS5 / SOCKS4a"]
-```
+| Tier | Route Layer | Protocols & Verification | Activation |
+| :---: | :--- | :--- | :--- |
+| **01** | **Custom Upstreams** | `http://`, `https://` (TLS), `socks5h://`, `socks4a://`, `sni://` (comma-separated list) | Highest priority whenever configured in the **Routes** tab |
+| **02** | **24 SmartDNS / SNI Nodes** | DoH · DoT · UDP · direct SNI · `[4/4]` per-host Google TLS verified | Built-in zero-config pool with auto-refresh via GitHub Raw / jsDelivr |
+| **03** | **Local VPN Auto-Detect** | Scans 20 common local ports (`v2rayN`, `Hiddify`, `Nekobox`, `Clash`, `WARP`, `Tor`) | Automatically picked up as failover whenever a local VPN client is running |
+| **04** | **Emergency Multi-Port Proxies** | Public HTTP / SOCKS5 / SOCKS4a (`80`, `3128`, `8080`, `1080`, etc.) verified against Google TLS | Auto-harvested (or triggered via **Find Ports**) if SmartDNS and local VPN are unavailable |
 
 ---
 

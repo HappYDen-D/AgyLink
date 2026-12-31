@@ -29,10 +29,20 @@
 
 <p>
   <a href="https://github.com/HappYDen-D/AgyLink/releases/latest/download/agy-link.exe">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20%D0%A1%D0%9A%D0%90%D0%A7%D0%90%D0%A2%D0%AC%20AGY--LINK.EXE%20(v0.2.0)-20df9f?style=for-the-badge&labelColor=0a0d12" alt="Скачать agy-link.exe" height="36" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20%D0%A1%D0%9A%D0%90%D0%A7%D0%90%D0%A2%D0%AC%20AGY--LINK.EXE%20(v0.3.0)-20df9f?style=for-the-badge&labelColor=0a0d12" alt="Скачать agy-link.exe" height="36" />
   </a>
 </p>
 
+</div>
+
+---
+
+## 🖥 Интерфейс Route Switchboard
+
+<div align="center">
+  <img src="assets/github/preview_ui.png" alt="AgyLink v0.3.0 — Route Switchboard UI" width="100%" />
+  <br />
+  <sub>Главный экран <b>v0.3.0</b>: сегментированные шкалы здоровья пула и клиентов, сетка приложений 2×2, 4-уровневая страховка с 24 интерактивными узлами и живой компаньон Agy.</sub>
 </div>
 
 ---
@@ -46,22 +56,16 @@
 
 ---
 
-## ⚡ Архитектура 4-уровневой страховки
+## ⚡ 4-уровневая страховка (автопереключение без разрыва сессии)
 
-Если один шлюз тормозит, словил DPI-RST или получил отказ по региону — AgyLink переключается на следующий канал автоматически, не роняя сессию.
+Весь трафик `Antigravity` / `agy` приходит в локальный прокси `127.0.0.1:53129`: обычные сайты, OAuth, GitHub и MCP сразу идут **напрямую (`DIRECT`)**, а 5 AI-доменов Google проходят через `GateDialer` с прозрачным **TLS `ClientHello` Replay** (до 4 попыток, **0 MITM**):
 
-```mermaid
-flowchart LR
-    APP["Antigravity / agy CLI<br/>(AG_LS_PROXY)"] --> PROXY["AgyLink Local Proxy<br/>127.0.0.1:53129"]
-
-    PROXY -->|"OAuth / GitHub / MCP / всё остальное"| DIRECT["DIRECT (напрямую)"]
-    PROXY -->|"5 AI-доменов Google"| DIAL["GateDialer + TLS ClientHello Replay<br/>(без MITM · до 4 попыток)"]
-
-    DIAL --> T1["Tier 1 · Свои прокси<br/>http / https / socks5h / socks4a / sni"]
-    T1 -.->|"если не заданы или упали"| T2["Tier 2 · 24 SmartDNS / SNI<br/>DoH · DoT · UDP · [4/4] per-host"]
-    T2 -.->|"если заблокированы"| T3["Tier 3 · Локальный VPN<br/>автопоиск 20 портов (v2rayN/Hiddify/Clash/WARP/Tor)"]
-    T3 -.->|"если VPN выключен"| T4["Tier 4 · Открытые порты<br/>проверенные Google-TLS прокси (80/3128/8080/1080)"]
-```
+| Уровень | Канал выхода | Протоколы и проверка | Когда срабатывает |
+| :---: | :--- | :--- | :--- |
+| **01** | **Свои прокси / SNI** | `http://`, `https://` (TLS), `socks5h://`, `socks4a://`, `sni://` (списком через запятую) | Всегда в приоритете, если указаны пользователем на вкладке **«Узлы»** |
+| **02** | **24 SmartDNS / SNI-узла** | DoH · DoT · UDP · прямой SNI · проверка `[4/4]` per-host с настоящим Google TLS | Основной бесплатный пул из коробки + автообновление списков через GitHub / jsDelivr |
+| **03** | **Локальный VPN (автопоиск)** | Автоскан 20 портов (`v2rayN`, `Hiddify`, `Nekobox`, `Clash`, `WARP`, `Tor`) | Автоматически подхватывается как резерв, если на ПК запущен локальный VPN-клиент |
+| **04** | **Экстренные открытые порты** | Зарубежные HTTP / SOCKS5 / SOCKS4a на портах `80`, `3128`, `8080`, `1080` с проверкой Google TLS | Включается сам (или кнопкой **«↻ Найти порты»**), если SmartDNS и локальный VPN недоступны |
 
 ---
 

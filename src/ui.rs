@@ -20,23 +20,22 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::runtime::Runtime;
 use tokio::sync::RwLock;
 
-// Shared semantic status colors (GPT Manager-inspired matte graphite + mint + crimson, strictly NO gold)
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(240, 244, 249);
-const TEXT_SECONDARY: Color32 = Color32::from_rgb(176, 185, 200);
-const TEXT_MUTED: Color32 = Color32::from_rgb(118, 128, 146);
-const MINT: Color32 = Color32::from_rgb(32, 223, 159);
+// Shared semantic status colors (matte graphite + mint + cyan + crimson; strictly ZERO gold/yellow!)
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(241, 245, 249);
+const TEXT_SECONDARY: Color32 = Color32::from_rgb(168, 179, 197);
+const TEXT_MUTED: Color32 = Color32::from_rgb(107, 120, 142);
+const MINT: Color32 = Color32::from_rgb(34, 227, 161);
 const EMERALD: Color32 = Color32::from_rgb(22, 196, 138);
-const EMERALD_BRIGHT: Color32 = Color32::from_rgb(56, 232, 174);
+const EMERALD_BRIGHT: Color32 = Color32::from_rgb(74, 242, 186);
 const CYAN: Color32 = Color32::from_rgb(56, 189, 248);
 const CRIMSON: Color32 = Color32::from_rgb(225, 29, 72);
 const CRIMSON_DEEP: Color32 = Color32::from_rgb(159, 18, 57);
 const ROSE_LIGHT: Color32 = Color32::from_rgb(251, 113, 133);
 const SAKURA_SOFT: Color32 = Color32::from_rgb(249, 168, 212);
-const SILVER: Color32 = Color32::from_rgb(214, 222, 234);
-const AMBER: Color32 = Color32::from_rgb(245, 158, 11);
-const RED: Color32 = Color32::from_rgb(239, 68, 68);
+const SILVER: Color32 = Color32::from_rgb(203, 213, 225);
+const RED: Color32 = Color32::from_rgb(244, 63, 94);
 const BLUE: Color32 = Color32::from_rgb(59, 130, 246);
-const SLATE: Color32 = Color32::from_rgb(92, 104, 124);
+const SLATE: Color32 = Color32::from_rgb(86, 98, 118);
 
 #[derive(Debug, Clone, Copy)]
 struct UiTheme {
@@ -58,42 +57,21 @@ struct UiTheme {
 
 impl UiTheme {
     fn for_mode(anime: bool) -> Self {
-        if anime {
-            // Matte Switchboard Graphite + Mint CTA + Crimson Agy aura (strictly NO gold)
-            Self {
-                anime: true,
-                bg_app: Color32::from_rgb(10, 12, 16),
-                bg_card: Color32::from_rgb(16, 19, 25),
-                bg_card_hi: Color32::from_rgb(24, 28, 37),
-                bg_surface: Color32::from_rgb(20, 24, 32),
-                bg_terminal: Color32::from_rgb(7, 9, 12),
-                bg_bottom: Color32::from_rgb(8, 10, 13),
-                border: Color32::from_rgb(34, 41, 54),
-                border_hi: Color32::from_rgb(58, 68, 88),
-                accent: MINT,
-                accent_soft: ROSE_LIGHT,
-                cta_left: Color32::from_rgb(24, 206, 147),
-                cta_right: MINT,
-                cta_border: EMERALD_BRIGHT,
-            }
-        } else {
-            // Strict Switchboard Graphite + Mint + Cyan
-            Self {
-                anime: false,
-                bg_app: Color32::from_rgb(9, 12, 17),
-                bg_card: Color32::from_rgb(15, 20, 28),
-                bg_card_hi: Color32::from_rgb(22, 29, 41),
-                bg_surface: Color32::from_rgb(19, 25, 36),
-                bg_terminal: Color32::from_rgb(7, 9, 13),
-                bg_bottom: Color32::from_rgb(8, 10, 14),
-                border: Color32::from_rgb(31, 41, 56),
-                border_hi: Color32::from_rgb(52, 68, 92),
-                accent: MINT,
-                accent_soft: CYAN,
-                cta_left: Color32::from_rgb(20, 192, 138),
-                cta_right: MINT,
-                cta_border: EMERALD_BRIGHT,
-            }
+        Self {
+            anime,
+            bg_app: Color32::from_rgb(8, 10, 15),
+            bg_card: Color32::from_rgb(14, 19, 27),
+            bg_card_hi: Color32::from_rgb(20, 27, 38),
+            bg_surface: Color32::from_rgb(18, 24, 35),
+            bg_terminal: Color32::from_rgb(7, 9, 13),
+            bg_bottom: Color32::from_rgb(11, 14, 20),
+            border: Color32::from_rgb(28, 37, 53),
+            border_hi: Color32::from_rgb(46, 60, 84),
+            accent: MINT,
+            accent_soft: if anime { ROSE_LIGHT } else { CYAN },
+            cta_left: Color32::from_rgb(24, 212, 152),
+            cta_right: MINT,
+            cta_border: EMERALD_BRIGHT,
         }
     }
 }
@@ -236,6 +214,10 @@ pub struct AgyLinkApp {
     upstream_input: String,
     custom_dns_input: String,
     feed_url_input: String,
+    preview_active: bool,
+    snap_out: Option<PathBuf>,
+    snap_started_at: Instant,
+    snap_requested: bool,
     start_minimized_pending: bool,
     hidden_in_tray: bool,
     hidden_since: Instant,
@@ -247,7 +229,19 @@ impl AgyLinkApp {
         cc: &eframe::CreationContext<'_>,
         rt: Arc<Runtime>,
         start_minimized: bool,
+        preview_arg: Option<&str>,
+        snap_out: Option<PathBuf>,
     ) -> Self {
+        let preview_mode = preview_arg.is_some() || snap_out.is_some();
+        let preview_sub = preview_arg
+            .and_then(|s| s.strip_prefix("--ui-preview="))
+            .unwrap_or("");
+        let preview_active = preview_mode && (preview_sub == "active" || preview_sub == "routes" || preview_sub == "logs");
+        let initial_tab = match preview_sub {
+            "routes" => ActiveTab::Routes,
+            "logs" => ActiveTab::Logs,
+            _ => ActiveTab::Home,
+        };
         let mut cfg = AppConfig::load();
         cfg.start_with_windows = win_env::is_autostart_enabled();
         configure_fonts_and_theme(&cc.egui_ctx, UiTheme::for_mode(cfg.anime_mascot));
@@ -263,7 +257,7 @@ impl AgyLinkApp {
         let proxy_running_flag = Arc::new(AtomicBool::new(false));
         let quit_flag = Arc::new(AtomicBool::new(false));
 
-        {
+        if !preview_mode {
             let _guard = rt.enter();
             log_monitor::spawn_log_monitor(
                 routes.clone(),
@@ -274,7 +268,7 @@ impl AgyLinkApp {
         }
 
         let mut proxy_handle = None;
-        if cfg.auto_start_proxy {
+        if cfg.auto_start_proxy && !preview_mode {
             let preferred = cfg.proxy_port;
             let res = rt.block_on(proxy::start_proxy_server(
                 preferred,
@@ -329,7 +323,11 @@ impl AgyLinkApp {
                 });
             })
         };
-        let tray = AppTray::new(cc.egui_ctx.clone(), quit_flag.clone(), on_recheck).ok();
+        let tray = if preview_mode {
+            None
+        } else {
+            AppTray::new(cc.egui_ctx.clone(), quit_flag.clone(), on_recheck).ok()
+        };
 
         let pending_update_targets: Vec<String> = Vec::new();
 
@@ -632,7 +630,7 @@ impl AgyLinkApp {
             mascot_hovered_now: false,
             last_interaction_at: Instant::now(),
             applied_anime_visuals,
-            tab: ActiveTab::Home,
+            tab: initial_tab,
             log_filter: LogFilter::All,
             live_shared,
             busy_op: None,
@@ -670,6 +668,10 @@ impl AgyLinkApp {
             upstream_input,
             custom_dns_input,
             feed_url_input,
+            preview_active,
+            snap_out,
+            snap_started_at: Instant::now(),
+            snap_requested: false,
             start_minimized_pending: start_minimized,
             hidden_in_tray: start_minimized,
             hidden_since: Instant::now(),
@@ -1736,6 +1738,9 @@ impl AgyLinkApp {
     }
 
     fn is_protection_enabled(&self) -> bool {
+        if self.preview_active {
+            return true;
+        }
         self.proxy_handle.is_some()
             && self.user_env_proxy.is_some()
             && !self.any_found_needs_patch()
@@ -1775,8 +1780,8 @@ impl AgyLinkApp {
             return (TrayStatus::Checking, heading.into(), sub);
         }
 
-        let proxy_up = self.proxy_handle.is_some();
-        let env_ok = self.user_env_proxy.is_some();
+        let proxy_up = self.proxy_handle.is_some() || self.preview_active;
+        let env_ok = self.user_env_proxy.is_some() || self.preview_active;
         let route_ok = self.has_any_working_route();
 
         if !proxy_up || !env_ok {
@@ -1944,6 +1949,31 @@ impl eframe::App for AgyLinkApp {
         }
 
         self.pull_live_snapshot_nonblocking();
+
+        if let Some(ref out_path) = self.snap_out {
+            let mut captured: Option<Arc<egui::ColorImage>> = None;
+            ctx.input(|i| {
+                for ev in &i.events {
+                    if let egui::Event::Screenshot { image, .. } = ev {
+                        captured = Some(image.clone());
+                    }
+                }
+            });
+            if let Some(img) = captured {
+                let _ = save_color_image_png(out_path, &img);
+                std::process::exit(0);
+            }
+            let ready_for_snap = !self.snap_requested
+                && self.snap_started_at.elapsed() >= Duration::from_millis(5500)
+                && !self.targets.is_empty()
+                && !self.route_snap.checking;
+            let timeout_snap =
+                !self.snap_requested && self.snap_started_at.elapsed() >= Duration::from_secs(16);
+            if ready_for_snap || timeout_snap {
+                self.snap_requested = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+        }
 
         if let Some(n) = &self.notice {
             if n.ok && n.created_at.elapsed() >= Duration::from_secs(9) {
@@ -2127,10 +2157,10 @@ impl eframe::App for AgyLinkApp {
         if theme.anime && self.mascot_textures.is_some() {
             egui::SidePanel::right("mascot_sidebar")
                 .resizable(false)
-                .exact_width(276.0)
+                .exact_width(300.0)
                 .frame(
                     egui::Frame::NONE
-                        .fill(Color32::from_rgb(12, 15, 20))
+                        .fill(Color32::from_rgb(10, 13, 19))
                         .stroke(Stroke::new(1.0, theme.border))
                         .inner_margin(egui::Margin::symmetric(14, 12)),
                 )
@@ -2162,13 +2192,13 @@ impl eframe::App for AgyLinkApp {
                 let panel_rect = ui.max_rect();
                 draw_radial_glow_mesh(
                     ui.painter(),
-                    Pos2::new(panel_rect.left() + 140.0, panel_rect.top() + 50.0),
-                    panel_rect.width() * 0.45,
+                    Pos2::new(panel_rect.left() + 180.0, panel_rect.top() + 36.0),
+                    panel_rect.width() * 0.42,
                     Color32::from_rgba_unmultiplied(
                         ambient_color.r(),
                         ambient_color.g(),
                         ambient_color.b(),
-                        18,
+                        16,
                     ),
                 );
 
@@ -2182,9 +2212,20 @@ impl eframe::App for AgyLinkApp {
                     time_s,
                     dt,
                 );
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 self.draw_switchboard_tabs_and_toggles(ui, theme);
-                ui.add_space(8.0);
+                ui.add_space(10.0);
+
+                // Toast bar sits cleanly above tab content without inflating the Hero card
+                let mut dismiss = false;
+                if let Some(toast) = &self.notice {
+                    let fade = (toast.created_at.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0);
+                    dismiss = draw_toast_bar(ui, toast.ok, &toast.message, fade);
+                    ui.add_space(8.0);
+                }
+                if dismiss {
+                    self.notice = None;
+                }
 
                 match self.tab {
                     ActiveTab::Home => self.draw_overview_tab(ui, theme, time_s),
@@ -2253,8 +2294,11 @@ impl AgyLinkApp {
         time_s: f32,
     ) {
         let is_busy = self.busy_kind.is_some();
+        let proxy_live = self.proxy_handle.is_some() || self.preview_active;
         let port_tag = if let Some(h) = &self.proxy_handle {
             format!("127.0.0.1:{}", h.port)
+        } else if self.preview_active {
+            format!("127.0.0.1:{}", self.cfg.proxy_port)
         } else {
             "прокси выкл.".into()
         };
@@ -2279,14 +2323,14 @@ impl AgyLinkApp {
             ui.label(
                 RichText::new("// ROUTE SWITCHBOARD")
                     .monospace()
-                    .size(11.0)
+                    .size(10.8)
                     .color(MINT),
             );
             ui.add_space(6.0);
             pill(
                 ui,
-                &format!("● {port_tag}"),
-                if self.proxy_handle.is_some() { MINT } else { TEXT_MUTED },
+                &format!("{} {port_tag}", if proxy_live { "●" } else { "○" }),
+                if proxy_live { MINT } else { TEXT_MUTED },
             );
             if self.is_protection_enabled()
                 && matches!(
@@ -2313,12 +2357,12 @@ impl AgyLinkApp {
                 .stroke(Stroke::new(
                     1.0,
                     if self.cfg.anime_mascot {
-                        Color32::from_rgba_unmultiplied(CRIMSON.r(), CRIMSON.g(), CRIMSON.b(), 120)
+                        Color32::from_rgba_unmultiplied(CRIMSON.r(), CRIMSON.g(), CRIMSON.b(), 125)
                     } else {
                         theme.border
                     },
                 ))
-                .corner_radius(CornerRadius::same(7))
+                .corner_radius(CornerRadius::same(5))
                 .min_size(Vec2::new(28.0, 26.0));
                 if ui
                     .add(style_btn)
@@ -2360,8 +2404,8 @@ impl AgyLinkApp {
                         1.0,
                         Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 95),
                     ))
-                    .corner_radius(CornerRadius::same(7))
-                    .min_size(Vec2::new(0.0, 25.0));
+                    .corner_radius(CornerRadius::same(5))
+                    .min_size(Vec2::new(0.0, 26.0));
                     if ui
                         .add(app_btn)
                         .on_hover_cursor(CursorIcon::PointingHand)
@@ -2398,9 +2442,9 @@ impl AgyLinkApp {
             .or_else(|| self.route_snap.emergency_proxies.first().map(|e| e.rtt_ms));
         let gate_conns = self.stats.gate_conns.load(Ordering::Relaxed);
 
-        // Top companion header (like SEREN chip + signal bars in GPT Manager)
+        // Top companion header (clean, zero yellow!)
         ui.horizontal(|ui| {
-            let pose_tag = match self.mascot_cur_pose {
+            let (pose_tag, pose_col) = match self.mascot_cur_pose {
                 MascotPose::Active | MascotPose::Happy => ("ONLINE", MINT),
                 MascotPose::Cast => ("CASTING", ROSE_LIGHT),
                 MascotPose::Shield => ("BARRIER", ROSE_LIGHT),
@@ -2413,14 +2457,14 @@ impl AgyLinkApp {
             };
             pill(ui, "● AGY", ROSE_LIGHT);
             ui.label(
-                RichText::new(pose_tag.0)
+                RichText::new(pose_tag)
                     .monospace()
                     .size(10.5)
-                    .color(pose_tag.1),
+                    .color(pose_col),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(rtt) = active_rtt {
-                    draw_ping_bars(ui, rtt, false);
+                    draw_ping_bars(ui, rtt, true);
                 } else {
                     let (dr, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
                     ui.painter().circle_filled(dr.center(), 3.0, ambient);
@@ -2428,11 +2472,11 @@ impl AgyLinkApp {
             });
         });
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
 
-        // Open tall transparent Agy stage with subtle typographic watermark behind her
+        // Tall full-bleed Agy companion stage — bottom-anchored portrait like a native Switchboard!
         let stage_w = ui.available_width();
-        let stage_h = (ui.available_height() - 208.0).clamp(185.0, 265.0);
+        let stage_h = (ui.available_height() - 208.0).clamp(245.0, 340.0);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(stage_w, stage_h), Sense::click());
         let hovered = resp.hovered();
         let pressed = resp.is_pointer_button_down_on();
@@ -2450,27 +2494,30 @@ impl AgyLinkApp {
         let center = rect.center();
         let p = ui.painter();
 
-        // Subtle framed backdrop + watermark ("AGY / 01 // LINK") like SEREN panel
-        p.rect_filled(rect, CornerRadius::same(10), Color32::from_rgb(14, 17, 23));
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(10),
-            Stroke::new(1.0, theme.border),
-            egui::StrokeKind::Inside,
-        );
-        p.text(
-            Pos2::new(rect.left() + 12.0, rect.top() + 8.0),
+        p.rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(12, 16, 23));
+        let clipped = p.with_clip_rect(rect.shrink(1.0));
+
+        // Subtle tactical dot grid inside portrait stage
+        let mut gy = rect.top() + 14.0;
+        while gy < rect.bottom() - 8.0 {
+            let mut gx = rect.left() + 14.0;
+            while gx < rect.right() - 8.0 {
+                clipped.circle_filled(
+                    Pos2::new(gx, gy),
+                    0.85,
+                    Color32::from_rgba_unmultiplied(148, 163, 184, 15),
+                );
+                gx += 16.0;
+            }
+            gy += 16.0;
+        }
+        // Subtle editorial watermark behind her silhouette (clean top-left, zero overlap!)
+        clipped.text(
+            Pos2::new(rect.left() + 12.0, rect.top() + 6.0),
             egui::Align2::LEFT_TOP,
             "AGY",
-            egui::FontId::monospace(44.0),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 11),
-        );
-        p.text(
-            Pos2::new(rect.left() + 13.0, rect.top() + 52.0),
-            egui::Align2::LEFT_TOP,
-            "01 // ROUTE LINK",
-            egui::FontId::monospace(10.5),
-            Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 45),
+            egui::FontId::monospace(42.0),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 10),
         );
 
         let breath = (time_s * 1.9).sin() * 0.5 + 0.5;
@@ -2482,25 +2529,30 @@ impl AgyLinkApp {
             _ => CRIMSON,
         };
         draw_radial_glow_mesh(
-            p,
-            Pos2::new(center.x, center.y + 10.0),
-            stage_w * (0.48 + self.orb_hover_t * 0.04 + breath * 0.025),
+            &clipped,
+            Pos2::new(center.x, rect.bottom() - stage_h * 0.36),
+            stage_w * (0.58 + self.orb_hover_t * 0.05 + breath * 0.025),
             Color32::from_rgba_unmultiplied(
                 aura_col.r(),
                 aura_col.g(),
                 aura_col.b(),
-                (48.0 + self.orb_hover_t * 28.0 + breath * 14.0) as u8,
+                (48.0 + self.orb_hover_t * 26.0 + breath * 14.0) as u8,
             ),
         );
 
+        // Magic circle ONLY during active casting/probing (keeps Patch & Idle silhouettes super clean!)
         let is_casting = self.busy_kind.is_some()
             || self.route_snap.checking
             || self.route_snap.emergency_harvesting
-            || status == TrayStatus::Checking
-            || self.mascot_cur_pose == MascotPose::Cast
-            || self.mascot_cur_pose == MascotPose::Shield;
+            || self.mascot_cur_pose == MascotPose::Cast;
         if is_casting {
-            draw_anime_magic_circle(p, center, stage_h.min(stage_w) * 0.43, time_s, CRIMSON);
+            draw_anime_magic_circle(
+                &clipped,
+                Pos2::new(center.x, rect.bottom() - stage_h * 0.44),
+                stage_w * 0.40,
+                time_s,
+                CRIMSON,
+            );
         }
 
         if let Some(started) = self.ripple_started_at {
@@ -2508,11 +2560,11 @@ impl AgyLinkApp {
             if elapsed < 0.85 {
                 let t = elapsed / 0.85;
                 let ease = 1.0 - (1.0 - t).powi(3);
-                p.circle_stroke(
+                clipped.circle_stroke(
                     center,
-                    42.0 + ease * 54.0,
+                    44.0 + ease * 62.0,
                     Stroke::new(
-                        1.6 * (1.0 - t * 0.5),
+                        1.5 * (1.0 - t * 0.5),
                         Color32::from_rgba_unmultiplied(
                             aura_col.r(),
                             aura_col.g(),
@@ -2524,19 +2576,23 @@ impl AgyLinkApp {
             }
         }
 
-        let bob_speed = if self.mascot_cur_pose == MascotPose::Sleep { 1.1 } else { 2.0 };
-        let bob = (time_s * bob_speed).sin() * 2.2;
-        let zoom = 1.0 + self.orb_hover_t * 0.038 - self.orb_press_t * 0.025;
-        let art_side = (stage_h.min(stage_w) - 6.0) * zoom;
-        let art_rect = Rect::from_center_size(
-            Pos2::new(center.x, center.y + 4.0 + bob),
+        let bob_speed = if self.mascot_cur_pose == MascotPose::Sleep { 1.1 } else { 1.9 };
+        let bob = (time_s * bob_speed).sin() * 2.0;
+        let zoom = 1.0 + self.orb_hover_t * 0.03 - self.orb_press_t * 0.015;
+        // Full-bleed bottom-anchored portrait so Agy fills the stage cleanly without floating box gaps
+        let art_side = stage_w.min(stage_h) * 0.99 * zoom;
+        let art_rect = Rect::from_min_size(
+            Pos2::new(
+                center.x - art_side * 0.5,
+                rect.bottom() - art_side + 4.0 + bob,
+            ),
             Vec2::splat(art_side),
         );
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         if let Some(textures) = &self.mascot_textures {
             if self.mascot_fade_t < 0.999 {
                 let prev_tex = textures.get(self.mascot_prev_pose);
-                p.image(
+                clipped.image(
                     prev_tex.id(),
                     art_rect,
                     uv,
@@ -2549,7 +2605,7 @@ impl AgyLinkApp {
                 );
             }
             let cur_tex = textures.get(self.mascot_cur_pose);
-            p.image(
+            clipped.image(
                 cur_tex.id(),
                 art_rect,
                 uv,
@@ -2565,24 +2621,42 @@ impl AgyLinkApp {
             )
         {
             draw_floating_crimson_petals(
-                p,
-                center,
-                stage_h.min(stage_w) * 0.41,
+                &clipped,
+                Pos2::new(center.x, center.y + 8.0),
+                stage_w * 0.42,
                 time_s,
                 is_casting,
             );
         }
 
+        // Crisp subtle stage border + colored bottom hairline accent
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, theme.border),
+            egui::StrokeKind::Inside,
+        );
+        p.line_segment(
+            [
+                Pos2::new(rect.left() + 14.0, rect.bottom() - 0.8),
+                Pos2::new(rect.right() - 14.0, rect.bottom() - 0.8),
+            ],
+            Stroke::new(
+                1.2,
+                Color32::from_rgba_unmultiplied(aura_col.r(), aura_col.g(), aura_col.b(), 110),
+            ),
+        );
+
         if resp
-            .on_hover_text("Кликни по Agy, чтобы поболтать ✦")
+            .on_hover_text("Кликни по Agy, чтобы поболтать")
             .clicked()
         {
             self.pet_mascot();
         }
 
-        ui.add_space(8.0);
+        ui.add_space(10.0);
 
-        // Dialogue card with sharp colored left accent stripe (like GPT Manager's SEREN box)
+        // Dialogue card with sharp 3px vertical left accent stripe
         let stripe_col = match status {
             TrayStatus::Active => MINT,
             TrayStatus::Checking => ROSE_LIGHT,
@@ -2592,74 +2666,66 @@ impl AgyLinkApp {
         let diag_resp = egui::Frame::NONE
             .fill(theme.bg_card)
             .stroke(Stroke::new(1.0, theme.border))
-            .corner_radius(CornerRadius::same(8))
+            .corner_radius(CornerRadius::same(6))
             .inner_margin(egui::Margin {
-                left: 12,
+                left: 13,
                 right: 10,
-                top: 8,
-                bottom: 8,
+                top: 9,
+                bottom: 9,
             })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.set_min_height(52.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("AGY")
                             .strong()
                             .monospace()
-                            .size(10.8)
+                            .size(10.6)
                             .color(stripe_col),
                     );
                     ui.label(
                         RichText::new(match status {
                             TrayStatus::Active => "LINK ACTIVE",
-                            TrayStatus::Checking => "SYNCING",
+                            TrayStatus::Checking => "PATCH NEEDED",
                             TrayStatus::Error => "NO ROUTE",
                             TrayStatus::Idle => "STANDBY",
                         })
                         .monospace()
-                        .size(10.2)
+                        .size(10.0)
                         .color(TEXT_MUTED),
                     );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new("клик").size(9.6).color(SLATE));
+                    });
                 });
                 ui.add_space(3.0);
                 ui.label(RichText::new(mascot_line).size(11.6).color(TEXT_PRIMARY));
             })
             .response;
-        let dr = diag_resp.rect;
-        ui.painter().rect_filled(
-            Rect::from_min_max(
-                Pos2::new(dr.left() + 1.0, dr.top() + 3.0),
-                Pos2::new(dr.left() + 4.0, dr.bottom() - 3.0),
-            ),
-            CornerRadius::same(2),
-            stripe_col,
-        );
+        draw_left_accent_stripe(ui.painter(), diag_resp.rect, stripe_col);
 
         ui.add_space(8.0);
 
-        // 3 compact KPI tiles (ЖИВЫХ / ПИНГ / СЕССИЙ) — exactly like GPT Manager's 3 bottom cards!
-        let kpi_w = (ui.available_width() - 12.0) / 3.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+        // 3 perfectly equal KPI tiles using ui.columns(3) — zero yellow!
+        let ping_str = active_rtt
+            .map(|r| format!("{r}ms"))
+            .unwrap_or_else(|| "—".into());
+        let ping_col = active_rtt
+            .map(|r| ping_color(r, true))
+            .unwrap_or(TEXT_MUTED);
+        ui.columns(3, |cols| {
             draw_kpi_tile(
-                ui,
+                &mut cols[0],
                 theme,
-                kpi_w,
                 "ЖИВЫХ",
                 &ready.to_string(),
                 if ready >= 3 { MINT } else if ready >= 1 { ROSE_LIGHT } else { RED },
             );
-            let ping_str = active_rtt
-                .map(|r| format!("{r}ms"))
-                .unwrap_or_else(|| "—".into());
-            let ping_col = active_rtt
-                .map(|r| ping_color(r, false))
-                .unwrap_or(TEXT_MUTED);
-            draw_kpi_tile(ui, theme, kpi_w, "ПИНГ", &ping_str, ping_col);
+            draw_kpi_tile(&mut cols[1], theme, "ПИНГ", &ping_str, ping_col);
             draw_kpi_tile(
-                ui,
+                &mut cols[2],
                 theme,
-                kpi_w,
                 "СЕССИЙ",
                 &gate_conns.to_string(),
                 if gate_conns > 0 { EMERALD_BRIGHT } else { SILVER },
@@ -2682,20 +2748,13 @@ impl AgyLinkApp {
                 .unwrap_or(false);
 
         if stale_env_hint && self.has_antigravity_desktop() {
-            let btn = egui::Button::new(
-                RichText::new("↻ ПЕРЕЗАПУСТИТЬ С ПРОКСИ")
-                    .strong()
-                    .size(11.4)
-                    .color(Color32::from_rgb(8, 14, 12)),
-            )
-            .fill(MINT)
-            .corner_radius(CornerRadius::same(8))
-            .min_size(Vec2::new(ui.available_width(), 34.0));
-            if ui
-                .add(btn)
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked()
-            {
+            if draw_centered_sidebar_button(
+                ui,
+                "↻ ПЕРЕЗАПУСТИТЬ С ПРОКСИ",
+                MINT,
+                EMERALD_BRIGHT,
+                Color32::from_rgb(8, 14, 12),
+            ) {
                 self.launch_antigravity_now(true);
             }
         } else {
@@ -2704,21 +2763,13 @@ impl AgyLinkApp {
             } else {
                 "↻ ПРОВЕРИТЬ ПУЛ"
             };
-            let btn = egui::Button::new(
-                RichText::new(lbl).strong().size(11.6).color(MINT),
-            )
-            .fill(Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 20))
-            .stroke(Stroke::new(
-                1.0,
-                Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 90),
-            ))
-            .corner_radius(CornerRadius::same(8))
-            .min_size(Vec2::new(ui.available_width(), 34.0));
-            if ui
-                .add(btn)
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked()
-            {
+            if draw_centered_sidebar_button(
+                ui,
+                lbl,
+                Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 20),
+                Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 105),
+                MINT,
+            ) {
                 if !custom_ready && ready >= 1 {
                     self.rotate_route_now();
                 } else {
@@ -2757,20 +2808,25 @@ impl AgyLinkApp {
         let patched_cnt = self
             .targets
             .iter()
-            .filter(|t| t.path.is_some() && !patcher::needs_repatch(t) && t.gate != GateState::Unknown && t.gate != GateState::Ambiguous)
+            .filter(|t| {
+                t.path.is_some()
+                    && !patcher::needs_repatch(t)
+                    && t.gate != GateState::Unknown
+                    && t.gate != GateState::Ambiguous
+            })
             .count();
 
         let mut primary_triggered = false;
         let mut rotate_triggered = false;
 
         hero_card_frame(ui, theme, ambient, |ui| {
-            // Top row: status badge + route headline on left, action buttons on right
+            // Top row: status badge + headline on left, action buttons cleanly on right
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         let (badge_lbl, badge_col) = match status {
                             TrayStatus::Active => ("● АКТИВЕН", MINT),
-                            TrayStatus::Checking => ("● В ПРОЦЕССЕ", ROSE_LIGHT),
+                            TrayStatus::Checking => ("● ТРЕБУЕТ ДЕЙСТВИЯ", ROSE_LIGHT),
                             TrayStatus::Error => ("● НЕТ МАРШРУТА", RED),
                             TrayStatus::Idle => ("○ ОТКЛЮЧЕНО", TEXT_MUTED),
                         };
@@ -2783,31 +2839,43 @@ impl AgyLinkApp {
                             } else {
                                 format!("{name} · {rtt}мс")
                             };
-                            pill(ui, &tag, ping_color(rtt, false));
+                            pill(ui, &tag, ping_color(rtt, true));
                         } else if let Some((ref lbl, _, rtt)) = self.route_snap.detected_local_proxy {
                             pill(ui, &format!("{lbl} · {rtt}мс"), MINT);
                         }
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(5.0);
                     ui.label(
                         RichText::new(title)
                             .strong()
-                            .size(18.5)
+                            .size(19.0)
                             .color(TEXT_PRIMARY),
                     );
-                    ui.label(RichText::new(subtitle).size(11.4).color(TEXT_SECONDARY));
+                    ui.label(RichText::new(subtitle).size(11.6).color(TEXT_SECONDARY));
                 });
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let cta_w = 192.0;
-                    ui.allocate_ui(Vec2::new(cta_w, 40.0), |ui| {
-                        if self.draw_primary_cta(ui, theme, time_s, dt) {
-                            primary_triggered = true;
-                        }
-                    });
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(196.0, 38.0),
+                        egui::Layout::top_down(egui::Align::Center),
+                        |ui| {
+                            if self.draw_primary_cta(ui, theme, time_s, dt) {
+                                primary_triggered = true;
+                            }
+                        },
+                    );
                     if !custom_ready && ready >= 1 {
+                        ui.add_space(4.0);
+                        let rot_btn = egui::Button::new(
+                            RichText::new("↻ Сменить").size(11.6).color(TEXT_PRIMARY),
+                        )
+                        .fill(theme.bg_surface)
+                        .stroke(Stroke::new(1.0, theme.border_hi))
+                        .corner_radius(CornerRadius::same(5))
+                        .min_size(Vec2::new(88.0, 38.0));
                         if ui
-                            .add(subtle_button(theme, "↻ Сменить"))
+                            .add(rot_btn)
+                            .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text("Переключиться на следующий живой узел (Ctrl+Shift+R)")
                             .clicked()
                         {
@@ -2817,14 +2885,12 @@ impl AgyLinkApp {
                 });
             });
 
-            ui.add_space(10.0);
+            ui.add_space(12.0);
 
-            // Two clean segmented health bars side-by-side (inspired by GPT Manager 5h/7d bars)
-            let half_w = ((ui.available_width() - 16.0) / 2.0).max(160.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
-                // Bar 1: Route pool health
-                ui.allocate_ui(Vec2::new(half_w, 34.0), |ui| {
+            // Two perfectly aligned 12-segment bars with generous 20px column gutter
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                ui.columns(2, |cols| {
                     let frac = if custom_ready {
                         1.0
                     } else {
@@ -2833,7 +2899,7 @@ impl AgyLinkApp {
                     let val_txt = if custom_ready {
                         "100%".to_string()
                     } else {
-                        format!("{ready}/{total_en}")
+                        format!("{ready} / {total_en}")
                     };
                     let col = if custom_ready || ready >= 4 {
                         MINT
@@ -2842,31 +2908,28 @@ impl AgyLinkApp {
                     } else {
                         RED
                     };
-                    draw_segmented_bar(ui, theme, "ПУЛ УЗЛОВ", &val_txt, frac, col, 12);
-                });
+                    draw_segmented_bar(&mut cols[0], theme, "ПУЛ МАРШРУТОВ", &val_txt, frac, col, 12);
 
-                // Bar 2: Local Antigravity clients readiness
-                ui.allocate_ui(Vec2::new(half_w, 34.0), |ui| {
-                    let frac = if installed_cnt == 0 {
+                    let c_frac = if installed_cnt == 0 {
                         0.0
                     } else {
                         (patched_cnt as f32 / installed_cnt as f32).clamp(0.0, 1.0)
                     };
-                    let val_txt = if self.targets.is_empty() {
+                    let c_txt = if self.targets.is_empty() {
                         "...".into()
                     } else if installed_cnt == 0 {
-                        "0/0".into()
+                        "0 / 0".into()
                     } else {
-                        format!("{patched_cnt}/{installed_cnt}")
+                        format!("{patched_cnt} / {installed_cnt}")
                     };
-                    let col = if installed_cnt > 0 && patched_cnt == installed_cnt {
+                    let c_col = if installed_cnt > 0 && patched_cnt == installed_cnt {
                         MINT
                     } else if patched_cnt > 0 {
                         ROSE_LIGHT
                     } else {
                         TEXT_MUTED
                     };
-                    draw_segmented_bar(ui, theme, "КЛИЕНТЫ НА ПК", &val_txt, frac, col, 12);
+                    draw_segmented_bar(&mut cols[1], theme, "КЛИЕНТЫ НА ПК", &c_txt, c_frac, c_col, 12);
                 });
             });
 
@@ -2900,16 +2963,6 @@ impl AgyLinkApp {
                     time_s,
                 );
             }
-
-            let mut dismiss = false;
-            if let Some(toast) = &self.notice {
-                let fade = (toast.created_at.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0);
-                ui.add_space(8.0);
-                dismiss = draw_toast_bar(ui, toast.ok, &toast.message, fade);
-            }
-            if dismiss {
-                self.notice = None;
-            }
         });
 
         if primary_triggered {
@@ -2939,7 +2992,7 @@ impl AgyLinkApp {
                         .color(if active { MINT } else { TEXT_MUTED }),
                 )
                 .fill(if active {
-                    Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 20)
+                    Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 16)
                 } else {
                     theme.bg_card
                 })
@@ -2951,13 +3004,20 @@ impl AgyLinkApp {
                         theme.border
                     },
                 ))
-                .corner_radius(CornerRadius::same(7))
+                .corner_radius(CornerRadius::same(5))
                 .min_size(Vec2::new(0.0, 28.0));
-                if ui
-                    .add(btn)
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
+                let resp = ui.add(btn).on_hover_cursor(CursorIcon::PointingHand);
+                if active {
+                    let r = resp.rect;
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(r.left() + 6.0, r.bottom() - 1.0),
+                            Pos2::new(r.right() - 6.0, r.bottom() - 1.0),
+                        ],
+                        Stroke::new(2.0, MINT),
+                    );
+                }
+                if resp.clicked() {
                     self.tab = target;
                 }
             }
@@ -3046,9 +3106,10 @@ impl AgyLinkApp {
                     ui.add_space(8.0);
                 }
 
-                // 1. Clean 2x2 Client Cards Grid (GPT Manager slot grid aesthetic, simpler & clearer!)
-                let env_on = self.user_env_proxy.is_some();
+                // 1. TRUE 2x2 Tactical Client Cards Grid via ui.columns(2) — left accent bar + subtle hazard stripes!
+                let env_on = self.user_env_proxy.is_some() || self.preview_active;
                 let mut single_op: Option<(TargetKind, bool)> = None;
+                let mut browse_kind: Option<TargetKind> = None;
                 let targets_clone = self.targets.clone();
                 if targets_clone.is_empty() {
                     card_frame(ui, theme, |ui| {
@@ -3058,58 +3119,84 @@ impl AgyLinkApp {
                                 .color(TEXT_MUTED),
                         );
                     });
+                    ui.add_space(10.0);
                 } else {
-                    let card_w = ((ui.available_width() - 10.0) / 2.0).max(200.0);
                     for pair in targets_clone.chunks(2) {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            for item in pair {
-                                ui.allocate_ui(Vec2::new(card_w, 86.0), |ui| {
-                                    let friendly = match item.kind {
-                                        TargetKind::Cli => "Antigravity CLI (agy)",
-                                        TargetKind::Manager => "Antigravity Manager",
-                                        TargetKind::Ide => "Antigravity IDE",
-                                        TargetKind::Extension => "Расширение VS Code",
-                                    };
-                                    let (st_label, st_col) = match item.gate {
-                                        GateState::Missing => ("Не установлен", TEXT_MUTED),
-                                        GateState::Patched
-                                            if !item.kind.supports_proxy_var()
-                                                || item.proxy_var == ProxyVarState::Patched =>
-                                        {
-                                            if env_on {
-                                                ("Подключено", MINT)
-                                            } else {
-                                                ("Пропатчен", SILVER)
-                                            }
+                        ui.columns(2, |cols| {
+                            for (col_idx, item) in pair.iter().enumerate() {
+                                let col_ui = &mut cols[col_idx];
+                                let friendly = match item.kind {
+                                    TargetKind::Cli => "Antigravity CLI (agy)",
+                                    TargetKind::Manager => "Antigravity Manager",
+                                    TargetKind::Ide => "Antigravity IDE",
+                                    TargetKind::Extension => "Расширение VS Code",
+                                };
+                                let (st_label, st_col) = match item.gate {
+                                    GateState::Missing => ("Не найден", TEXT_MUTED),
+                                    GateState::Patched
+                                        if !item.kind.supports_proxy_var()
+                                            || item.proxy_var == ProxyVarState::Patched =>
+                                    {
+                                        if env_on {
+                                            ("Подключено", MINT)
+                                        } else {
+                                            ("Пропатчен", SILVER)
                                         }
-                                        GateState::Patched | GateState::Unpatched => {
-                                            ("Нужен патч", ROSE_LIGHT)
-                                        }
-                                        GateState::Unknown | GateState::Ambiguous => {
-                                            ("Неизвестная версия", RED)
-                                        }
-                                    };
-                                    let frame_stroke = if st_col == MINT {
-                                        Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 65)
-                                    } else if st_col == ROSE_LIGHT || st_col == RED {
-                                        Color32::from_rgba_unmultiplied(CRIMSON.r(), CRIMSON.g(), CRIMSON.b(), 85)
-                                    } else {
-                                        theme.border
-                                    };
-                                    let resp = egui::Frame::NONE
-                                        .fill(theme.bg_card)
-                                        .stroke(Stroke::new(1.0, frame_stroke))
-                                        .corner_radius(CornerRadius::same(9))
-                                        .inner_margin(10.0)
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.set_min_height(66.0);
+                                    }
+                                    GateState::Patched | GateState::Unpatched => {
+                                        ("Нужен патч", ROSE_LIGHT)
+                                    }
+                                    GateState::Unknown | GateState::Ambiguous => {
+                                        ("Неизвестная сборка", RED)
+                                    }
+                                };
+                                let needs_attention = st_col == ROSE_LIGHT || st_col == RED;
+                                let stripe_col = if st_col == MINT {
+                                    MINT
+                                } else if needs_attention {
+                                    CRIMSON
+                                } else if item.path.is_some() {
+                                    SILVER
+                                } else {
+                                    Color32::from_rgb(42, 54, 75)
+                                };
+                                let frame_stroke = if st_col == MINT {
+                                    Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 68)
+                                } else if needs_attention {
+                                    Color32::from_rgba_unmultiplied(CRIMSON.r(), CRIMSON.g(), CRIMSON.b(), 115)
+                                } else {
+                                    theme.border
+                                };
+                                let bg_fill = if needs_attention {
+                                    Color32::from_rgb(19, 15, 22)
+                                } else {
+                                    theme.bg_card
+                                };
+                                let resp = egui::Frame::NONE
+                                    .fill(bg_fill)
+                                    .stroke(Stroke::new(1.0, frame_stroke))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(egui::Margin {
+                                        left: 14,
+                                        right: 11,
+                                        top: 10,
+                                        bottom: 9,
+                                    })
+                                    .show(col_ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.set_min_height(88.0);
+                                        ui.vertical(|ui| {
+                                            // Row 1: Client title + sharp status badge
                                             ui.horizontal(|ui| {
+                                                let (dr, _) = ui.allocate_exact_size(
+                                                    Vec2::new(7.0, 7.0),
+                                                    Sense::hover(),
+                                                );
+                                                ui.painter().circle_filled(dr.center(), 3.0, st_col);
                                                 ui.label(
                                                     RichText::new(friendly)
                                                         .strong()
-                                                        .size(12.4)
+                                                        .size(13.0)
                                                         .color(if item.path.is_some() {
                                                             TEXT_PRIMARY
                                                         } else {
@@ -3123,68 +3210,149 @@ impl AgyLinkApp {
                                                     },
                                                 );
                                             });
-                                            ui.add_space(4.0);
+                                            ui.add_space(5.0);
+                                            // Row 2: Clean detail summary on its own line
+                                            let detail_txt = if item.path.is_some() {
+                                                shorten_end(&item.detail, 45)
+                                            } else {
+                                                "Приложение не обнаружено на этом ПК".into()
+                                            };
                                             ui.label(
-                                                RichText::new(shorten_end(&item.detail, 44))
-                                                    .size(11.0)
-                                                    .color(TEXT_MUTED),
+                                                RichText::new(detail_txt)
+                                                    .size(11.2)
+                                                    .color(if item.path.is_some() {
+                                                        TEXT_SECONDARY
+                                                    } else {
+                                                        TEXT_MUTED
+                                                    }),
                                             );
-                                            ui.add_space(4.0);
+                                            ui.add_space(8.0);
+                                            // Subtle hairline divider before card footer
+                                            let sep_w = ui.available_width();
+                                            let (sr, _) = ui.allocate_exact_size(
+                                                Vec2::new(sep_w, 1.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().line_segment(
+                                                [sr.left_center(), sr.right_center()],
+                                                Stroke::new(
+                                                    1.0,
+                                                    Color32::from_rgba_unmultiplied(148, 163, 184, 24),
+                                                ),
+                                            );
+                                            ui.add_space(6.0);
+                                            // Row 3: Short path left + crisp action buttons right
                                             ui.horizontal(|ui| {
+                                                let need_patch_btn = item.path.is_some()
+                                                    && patcher::needs_repatch(item);
+                                                let max_chars = if need_patch_btn && item.has_backup {
+                                                    18
+                                                } else if need_patch_btn || item.has_backup || item.path.is_none() {
+                                                    24
+                                                } else {
+                                                    38
+                                                };
                                                 let ptxt = item
                                                     .path
                                                     .as_ref()
-                                                    .map(|p| shorten_path(&p.display().to_string(), 24))
-                                                    .unwrap_or_else(|| "не найден".into());
+                                                    .map(|p| {
+                                                        shorten_path(
+                                                            &p.display().to_string(),
+                                                            max_chars,
+                                                        )
+                                                    })
+                                                    .unwrap_or_else(|| "не установлен".into());
                                                 ui.label(
                                                     RichText::new(ptxt)
                                                         .monospace()
-                                                        .size(10.0)
+                                                        .size(10.2)
                                                         .color(SLATE),
                                                 );
                                                 ui.with_layout(
                                                     egui::Layout::right_to_left(egui::Align::Center),
                                                     |ui| {
+                                                        if need_patch_btn {
+                                                            let pbtn = egui::Button::new(
+                                                                RichText::new("⚡ ПАТЧ")
+                                                                    .strong()
+                                                                    .size(10.8)
+                                                                    .color(Color32::WHITE),
+                                                            )
+                                                            .fill(CRIMSON)
+                                                            .stroke(Stroke::new(1.0, ROSE_LIGHT))
+                                                            .corner_radius(CornerRadius::same(4))
+                                                            .min_size(Vec2::new(66.0, 23.0));
+                                                            if ui
+                                                                .add_enabled(!is_busy, pbtn)
+                                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                                .clicked()
+                                                            {
+                                                                single_op = Some((item.kind, false));
+                                                            }
+                                                        }
                                                         if item.has_backup
                                                             && ui
                                                                 .add_enabled(
                                                                     !is_busy,
                                                                     subtle_button(theme, "Откат"),
                                                                 )
+                                                                .on_hover_cursor(CursorIcon::PointingHand)
                                                                 .clicked()
                                                         {
                                                             single_op = Some((item.kind, true));
                                                         }
-                                                        if item.path.is_some()
-                                                            && patcher::needs_repatch(item)
+                                                        if item.path.is_none()
                                                             && ui
-                                                                .add_enabled(
-                                                                    !is_busy,
-                                                                    subtle_button(theme, "Патч"),
-                                                                )
+                                                                .add(subtle_button(theme, "Указать…"))
+                                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                                .on_hover_text("Выбрать исполняемый файл вручную")
                                                                 .clicked()
                                                         {
-                                                            single_op = Some((item.kind, false));
+                                                            browse_kind = Some(item.kind);
                                                         }
                                                     },
                                                 );
                                             });
-                                        })
-                                        .response;
-                                    if let Some(p) = &item.path {
-                                        resp.on_hover_text(format!("{}\n{}", p.display(), item.detail));
-                                    }
-                                });
+                                        });
+                                    })
+                                    .response;
+                                if needs_attention {
+                                    draw_diagonal_stripes(
+                                        col_ui.painter(),
+                                        resp.rect.shrink(1.0),
+                                        Color32::from_rgba_unmultiplied(CRIMSON.r(), CRIMSON.g(), CRIMSON.b(), 14),
+                                    );
+                                }
+                                draw_left_accent_stripe(col_ui.painter(), resp.rect, stripe_col);
+                                if let Some(p) = &item.path {
+                                    resp.on_hover_text(format!("{}\n{}", p.display(), item.detail));
+                                }
                             }
                         });
-                        ui.add_space(8.0);
+                        ui.add_space(9.0);
+                    }
+                }
+                if let Some(kind) = browse_kind {
+                    if let Some(chosen) = rfd::FileDialog::new()
+                        .set_title(format!("Выберите {}", kind.label()))
+                        .pick_file()
+                    {
+                        let s = chosen.display().to_string();
+                        match kind {
+                            TargetKind::Cli => self.cfg.custom_paths.cli = Some(s),
+                            TargetKind::Manager => self.cfg.custom_paths.manager = Some(s),
+                            TargetKind::Ide => self.cfg.custom_paths.ide = Some(s),
+                            TargetKind::Extension => self.cfg.custom_paths.extension = Some(s),
+                        }
+                        let _ = self.cfg.save();
+                        self.rescan_targets_async();
                     }
                 }
                 if let Some((kind, restore)) = single_op {
                     self.patch_or_restore_single_async(kind, restore);
                 }
 
-                // 2. Compact 4-Tier Failover + Interactive Constellation Strip
+                // 2. Clean 4-Column Failover Strip + Interactive 24-Node Constellation
                 let mut pinned_node: Option<String> = None;
                 let mut start_em_harvest = false;
                 card_frame(ui, theme, |ui| {
@@ -3204,17 +3372,17 @@ impl AgyLinkApp {
 
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("4-УРОВНЕВАЯ СТРАХОВКА И ПУЛ УЗЛОВ")
+                            RichText::new("4-УРОВНЕВАЯ СТРАХОВКА")
                                 .strong()
                                 .monospace()
-                                .size(11.0)
+                                .size(10.8)
                                 .color(TEXT_SECONDARY),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Настроить узлы →").size(11.2).color(MINT),
+                                        RichText::new("Все узлы →").size(11.3).color(MINT),
                                     )
                                     .frame(false),
                                 )
@@ -3226,55 +3394,62 @@ impl AgyLinkApp {
                         });
                     });
 
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        draw_tier_chip(
-                            ui,
+                    ui.add_space(8.0);
+                    ui.columns(4, |cols| {
+                        draw_tier_slot(
+                            &mut cols[0],
                             theme,
-                            if custom_ready { "1. Свои · OK" } else { "1. Свои" },
+                            "01 · СВОИ",
+                            if custom_ready { "Активен" } else { "Не заданы" },
                             if custom_ready { MINT } else { TEXT_MUTED },
                             "Свои http/https/socks5h/socks4a/sni прокси (вкладка «Узлы»)",
+                            false,
                         );
-                        draw_tier_chip(
-                            ui,
+                        draw_tier_slot(
+                            &mut cols[1],
                             theme,
-                            &format!("2. SmartDNS · {ready}/{total_en}"),
-                            if ready > 0 { MINT } else { TEXT_MUTED },
+                            "02 · SMARTDNS",
+                            &format!("{ready} / {total_en} живых"),
+                            if ready > 0 { MINT } else { RED },
                             "24 независимых SmartDNS / DoH / DoT / SNI шлюза",
+                            false,
                         );
-                        draw_tier_chip(
-                            ui,
+                        draw_tier_slot(
+                            &mut cols[2],
                             theme,
-                            if vpn_on { "3. Локальный VPN · OK" } else { "3. VPN-порты" },
+                            "03 · ЛОК. VPN",
+                            if vpn_on { "Подхвачен" } else { "Не найден" },
                             if vpn_on { MINT } else { TEXT_MUTED },
                             "Автопоиск 20 портов (v2rayN, Hiddify, Clash, WARP, Tor)",
+                            false,
                         );
-                        let em_lbl = if self.route_snap.emergency_harvesting {
-                            "4. Порты · поиск...".to_string()
+                        let em_sub = if self.route_snap.emergency_harvesting {
+                            "Поиск...".to_string()
                         } else if em_n > 0 {
-                            format!("4. Порты · {em_n} живых")
+                            format!("{em_n} живых")
                         } else {
-                            "4. Найти порты ✦".to_string()
+                            "↻ Найти порты".to_string()
                         };
-                        if draw_tier_chip_clickable(
-                            ui,
+                        if draw_tier_slot(
+                            &mut cols[3],
                             theme,
-                            &em_lbl,
+                            "04 · ПОРТЫ",
+                            &em_sub,
                             if em_n > 0 {
                                 MINT
                             } else if self.route_snap.emergency_harvesting {
                                 ROSE_LIGHT
                             } else {
-                                SILVER
+                                CYAN
                             },
-                            "Найти открытые зарубежные HTTP/SOCKS прокси с проверкой TLS Google",
+                            "Нажмите, чтобы найти открытые зарубежные HTTP/SOCKS прокси с проверкой TLS Google",
+                            true,
                         ) {
                             start_em_harvest = true;
                         }
                     });
 
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     if let Some(clicked_name) =
                         self.draw_node_constellation_bar(ui, theme, custom_ready, time_s)
                     {
@@ -3479,103 +3654,336 @@ impl AgyLinkApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // 0. Scout companion banner (anime mode) — visual overview + quick multi-port emergency search!
-                if theme.anime {
-                    if let Some(scout_tex) =
-                        self.mascot_textures.as_ref().map(|t| t.get(MascotPose::Scout).id())
-                    {
-                        let mut trigger_pool = false;
-                        let mut trigger_em = false;
-                        let ready = self.ready_provider_count();
-                        let em_n = self.route_snap.emergency_proxies.len();
-                        let vpn_ok = self.route_snap.detected_local_proxy.is_some();
-                        card_frame(ui, theme, |ui| {
-                            ui.horizontal(|ui| {
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
-                                draw_radial_glow_mesh(
-                                    ui.painter(),
-                                    r.center(),
-                                    48.0,
-                                    Color32::from_rgba_unmultiplied(CRIMSON.r(), CRIMSON.g(), CRIMSON.b(), 44),
-                                );
-                                ui.painter().image(
-                                    scout_tex,
-                                    r,
-                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                                ui.add_space(6.0);
-                                ui.vertical(|ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.label(
-                                        RichText::new("Разведка маршрутов и открытых портов")
-                                            .strong()
-                                            .size(13.2)
-                                            .color(TEXT_PRIMARY),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "SmartDNS: {ready} · Локальный VPN: {} · Экстр. порты: {em_n}",
-                                            if vpn_ok { "найден" } else { "нет" }
-                                        ))
-                                        .size(11.4)
-                                        .color(TEXT_SECONDARY),
-                                    );
-                                    ui.add_space(6.0);
-                                    ui.horizontal(|ui| {
-                                        let check_lbl = format!("Проверить {} узл.", self.route_snap.providers.len());
-                                        if ui
-                                            .add_enabled(
-                                                !self.route_snap.checking,
-                                                subtle_button(theme, &check_lbl),
-                                            )
-                                            .clicked()
-                                        {
-                                            trigger_pool = true;
-                                        }
-                                        let em_btn = if self.route_snap.emergency_harvesting {
-                                            "Ищем порты..."
-                                        } else {
-                                            "Найти открытые прокси ✦"
-                                        };
-                                        if ui
-                                            .add_enabled(
-                                                !self.route_snap.emergency_harvesting,
-                                                subtle_button(theme, em_btn),
-                                            )
-                                            .on_hover_text(
-                                                "Подтянуть свежие зарубежные HTTP / SOCKS5 / SOCKS4a прокси на разных портах (80/3128/8080/1080/...) и проверить TLS Google",
-                                            )
-                                            .clicked()
-                                        {
-                                            trigger_em = true;
-                                        }
-                                    });
-                                });
-                            });
-                        });
-                        if trigger_pool {
-                            self.trigger_probe();
-                        }
-                        if trigger_em {
-                            self.trigger_emergency_harvest();
-                        }
-                        ui.add_space(10.0);
-                    }
-                }
-
-                // 1. Custom upstream proxy / SNI list + Auto-detected local VPN (20 ports!)
+                // 1. Free SmartDNS / DoH / SNI pool (24 nodes in a crisp 2-column grid — top of tab!)
+                let mut pin_requested: Option<String> = None;
                 card_frame(ui, theme, |ui| {
+                    let mut providers = self.route_snap.providers.clone();
+                    let ready = self.ready_provider_count();
+                    let penalized = self.penalized_provider_count();
+                    let total_en = providers.iter().filter(|p| p.enabled).count();
+                    let active_name = self
+                        .route_snap
+                        .active_provider
+                        .as_ref()
+                        .map(|(n, _, _)| n.clone());
+
+                    // Sort for instant scanning: Active #1 -> Ready by fastest RTT -> Checking -> Offline
+                    providers.sort_by_key(|p| {
+                        let is_act = active_name
+                            .as_deref()
+                            .map(|a| a.eq_ignore_ascii_case(&p.def.name))
+                            .unwrap_or(false);
+                        if is_act {
+                            return (0u8, 0u64);
+                        }
+                        if !p.enabled {
+                            return (4, u64::MAX);
+                        }
+                        match p.state {
+                            ProviderState::Ready { rtt_ms, .. } => (1, rtt_ms),
+                            ProviderState::Checking | ProviderState::Untested => (2, u64::MAX),
+                            ProviderState::NoSubstitution | ProviderState::Failed(_) => {
+                                (3, u64::MAX)
+                            }
+                        }
+                    });
+
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("1. Свои прокси или SNI (приоритет)")
+                            RichText::new("Пул SmartDNS / DoH / SNI")
                                 .strong()
                                 .size(13.2)
                                 .color(TEXT_PRIMARY),
                         );
+                        let bcol = if ready >= 2 {
+                            MINT
+                        } else if ready == 1 {
+                            ROSE_LIGHT
+                        } else {
+                            TEXT_MUTED
+                        };
+                        pill(ui, &format!("Живых: {ready}/{total_en}"), bcol);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let lbl = if self.route_snap.checking {
+                                "Проверка..."
+                            } else {
+                                "↻ Проверить все"
+                            };
+                            if ui
+                                .add_enabled(!self.route_snap.checking, subtle_button(theme, lbl))
+                                .clicked()
+                            {
+                                self.trigger_probe();
+                            }
+                            if penalized > 0
+                                && ui.add(subtle_button(theme, "Снять штрафы")).clicked()
+                            {
+                                self.reset_penalties_and_recheck(false);
+                            }
+                        });
+                    });
+
+                    ui.label(
+                        RichText::new("Нажмите на любой живой узел, чтобы переключиться именно на него.")
+                            .size(11.1)
+                            .color(TEXT_MUTED),
+                    );
+
+                    if self.route_snap.checking {
+                        ui.add_space(7.0);
+                        draw_probe_progress(
+                            ui,
+                            theme,
+                            self.smooth_probe_progress,
+                            self.route_snap.probe_done,
+                            self.route_snap.probe_total,
+                            ready,
+                            time_s,
+                        );
+                    }
+
+                    ui.add_space(7.0);
+
+                    let mut toggled: Option<(String, bool)> = None;
+                    egui::ScrollArea::vertical()
+                        .id_salt("routes_pool_scroll")
+                        .max_height(215.0)
+                        .show(ui, |ui| {
+                            for pair in providers.chunks(2) {
+                                ui.columns(2, |cols| {
+                                    for (c_idx, p) in pair.iter().enumerate() {
+                                        let col_ui = &mut cols[c_idx];
+                                        let is_active = active_name
+                                            .as_deref()
+                                            .map(|a| a.eq_ignore_ascii_case(&p.def.name))
+                                            .unwrap_or(false);
+                                        let is_ready = p.enabled
+                                            && matches!(p.state, ProviderState::Ready { .. });
+                                        let row_id = col_ui.id().with(("prov_row", &p.def.name));
+                                        let hovered = col_ui
+                                            .ctx()
+                                            .memory(|m| m.data.get_temp::<bool>(row_id))
+                                            .unwrap_or(false);
+                                        let act_col = theme.accent;
+                                        let row_fill = if is_active {
+                                            Color32::from_rgba_unmultiplied(
+                                                act_col.r(),
+                                                act_col.g(),
+                                                act_col.b(),
+                                                22,
+                                            )
+                                        } else if hovered {
+                                            theme.bg_card_hi
+                                        } else {
+                                            theme.bg_surface
+                                        };
+                                        let row_stroke = if is_active {
+                                            Stroke::new(
+                                                1.0,
+                                                Color32::from_rgba_unmultiplied(
+                                                    act_col.r(),
+                                                    act_col.g(),
+                                                    act_col.b(),
+                                                    105,
+                                                ),
+                                            )
+                                        } else {
+                                            Stroke::new(1.0, theme.border)
+                                        };
+
+                                        let row_resp = egui::Frame::NONE
+                                            .fill(row_fill)
+                                            .stroke(row_stroke)
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(egui::Margin {
+                                                left: 10,
+                                                right: 8,
+                                                top: 5,
+                                                bottom: 5,
+                                            })
+                                            .show(col_ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    let mut en = p.enabled;
+                                                    if ui.checkbox(&mut en, "").changed() {
+                                                        toggled = Some((p.def.name.clone(), en));
+                                                    }
+                                                    let name_display = if p.proven {
+                                                        format!("★ {}", p.def.name)
+                                                    } else {
+                                                        p.def.name.clone()
+                                                    };
+                                                    let hover = p
+                                                        .def
+                                                        .doh
+                                                        .as_deref()
+                                                        .or(p.def.dot.as_deref())
+                                                        .or_else(|| {
+                                                            p.def.udp.first().map(|s| s.as_str())
+                                                        })
+                                                        .or_else(|| {
+                                                            p.def
+                                                                .fallback_sni
+                                                                .first()
+                                                                .map(|s| s.as_str())
+                                                        })
+                                                        .unwrap_or(&p.def.note);
+
+                                                    let name_btn = egui::Button::new(
+                                                        RichText::new(name_display)
+                                                            .strong()
+                                                            .size(11.8)
+                                                            .color(if p.proven {
+                                                                EMERALD_BRIGHT
+                                                            } else if is_active {
+                                                                MINT
+                                                            } else if is_ready {
+                                                                TEXT_PRIMARY
+                                                            } else {
+                                                                TEXT_MUTED
+                                                            }),
+                                                    )
+                                                    .frame(false);
+                                                    let mut resp = ui.add(name_btn);
+                                                    if is_ready && !is_active {
+                                                        resp = resp.on_hover_cursor(
+                                                            CursorIcon::PointingHand,
+                                                        );
+                                                    }
+                                                    if resp.clicked() && is_ready && !is_active {
+                                                        pin_requested = Some(p.def.name.clone());
+                                                    }
+                                                    resp.on_hover_text(if is_ready && !is_active {
+                                                        format!(
+                                                            "{}\n{}\nКликните, чтобы выбрать этот узел",
+                                                            p.def.note, hover
+                                                        )
+                                                    } else {
+                                                        format!("{}\n{}", p.def.note, hover)
+                                                    });
+
+                                                    let penalized_now = p
+                                                        .penalized_until
+                                                        .map(|t| Instant::now() < t)
+                                                        .unwrap_or(false);
+
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if !p.enabled {
+                                                                ui.label(
+                                                                    RichText::new("выкл")
+                                                                        .monospace()
+                                                                        .size(10.5)
+                                                                        .color(TEXT_MUTED),
+                                                                );
+                                                            } else if let ProviderState::Ready {
+                                                                rtt_ms,
+                                                                ..
+                                                            } = &p.state
+                                                            {
+                                                                let tag = p
+                                                                    .state
+                                                                    .coverage_tag()
+                                                                    .unwrap_or_else(|| "ok".into());
+                                                                draw_ping_bars(
+                                                                    ui,
+                                                                    *rtt_ms,
+                                                                    theme.anime,
+                                                                );
+                                                                let col = if penalized_now {
+                                                                    ROSE_LIGHT
+                                                                } else {
+                                                                    ping_color(*rtt_ms, theme.anime)
+                                                                };
+                                                                ui.label(
+                                                                    RichText::new(format!(
+                                                                        "[{tag}] {rtt_ms}мс"
+                                                                    ))
+                                                                    .monospace()
+                                                                    .size(10.5)
+                                                                    .color(col),
+                                                                );
+                                                            } else {
+                                                                let (st_text, st_color) =
+                                                                    match &p.state {
+                                                                        ProviderState::Checking
+                                                                        | ProviderState::Untested => {
+                                                                            (
+                                                                                "...".into(),
+                                                                                theme.accent_soft,
+                                                                            )
+                                                                        }
+                                                                        ProviderState::NoSubstitution => {
+                                                                            (
+                                                                                "нет подмены".into(),
+                                                                                TEXT_MUTED,
+                                                                            )
+                                                                        }
+                                                                        ProviderState::Failed(
+                                                                            err,
+                                                                        ) => (
+                                                                            shorten_end(err, 16),
+                                                                            RED,
+                                                                        ),
+                                                                        ProviderState::Ready {
+                                                                            ..
+                                                                        } => unreachable!(),
+                                                                    };
+                                                                ui.label(
+                                                                    RichText::new(st_text)
+                                                                        .monospace()
+                                                                        .size(10.3)
+                                                                        .color(st_color),
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            })
+                                            .response;
+                                        if is_active {
+                                            draw_left_accent_stripe(
+                                                col_ui.painter(),
+                                                row_resp.rect,
+                                                MINT,
+                                            );
+                                        }
+                                        let is_hov = row_resp.hovered();
+                                        col_ui
+                                            .ctx()
+                                            .memory_mut(|m| m.data.insert_temp(row_id, is_hov));
+                                    }
+                                });
+                                ui.add_space(5.0);
+                            }
+                        });
+                    if let Some((name, en)) = toggled {
+                        self.cfg.set_provider_disabled(&name, !en);
+                        self.apply_config_changes(true);
+                    }
+                });
+
+                if let Some(name) = pin_requested {
+                    self.pin_provider_now(&name);
+                }
+
+                ui.add_space(9.0);
+
+                // 2. Custom upstream proxy / SNI list + Auto-detected local VPN (20 ports!)
+                card_frame(ui, theme, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Свои прокси или SNI (приоритет · Tier 1)")
+                                .strong()
+                                .size(12.8)
+                                .color(TEXT_PRIMARY),
+                        );
                         match &self.route_snap.upstream_state {
                             UpstreamCheckState::Ready { rtt_ms, .. } => {
-                                pill(ui, &format!("Работает ({rtt_ms} мс)"), EMERALD);
+                                pill(ui, &format!("Работает ({rtt_ms} мс)"), MINT);
                             }
                             UpstreamCheckState::Checking => {
                                 pill(ui, "Проверка...", theme.accent_soft)
@@ -3586,14 +3994,7 @@ impl AgyLinkApp {
                             UpstreamCheckState::NotConfigured => {}
                         }
                     });
-                    ui.label(
-                        RichText::new(
-                            "Поддерживаются http://, https:// (TLS), socks5h://, socks4a://, sni:// — через запятую.",
-                        )
-                        .size(11.3)
-                        .color(TEXT_MUTED),
-                    );
-                    ui.add_space(6.0);
+                    ui.add_space(5.0);
                     ui.horizontal(|ui| {
                         let edit = egui::TextEdit::singleline(&mut self.upstream_input)
                             .hint_text(
@@ -3606,15 +4007,15 @@ impl AgyLinkApp {
                         }
                     });
                     if let Some((lbl, url, rtt)) = self.route_snap.detected_local_proxy.clone() {
-                        ui.add_space(8.0);
+                        ui.add_space(7.0);
                         egui::Frame::NONE
-                            .fill(Color32::from_rgba_unmultiplied(16, 185, 129, 20))
+                            .fill(Color32::from_rgba_unmultiplied(32, 227, 162, 16))
                             .stroke(Stroke::new(
                                 1.0,
-                                Color32::from_rgba_unmultiplied(16, 185, 129, 85),
+                                Color32::from_rgba_unmultiplied(32, 227, 162, 85),
                             ))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(egui::Margin::symmetric(9, 6))
+                            .corner_radius(CornerRadius::same(5))
+                            .inner_margin(egui::Margin::symmetric(9, 5))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
@@ -3622,7 +4023,7 @@ impl AgyLinkApp {
                                         RichText::new(format!(
                                             "Найден локальный VPN: {lbl} ({rtt} мс) — работает как авто-резерв"
                                         ))
-                                        .size(11.3)
+                                        .size(11.2)
                                         .color(EMERALD_BRIGHT),
                                     );
                                     ui.with_layout(
@@ -3646,79 +4047,51 @@ impl AgyLinkApp {
                     }
                 });
 
-                ui.add_space(10.0);
+                ui.add_space(9.0);
 
-                // 1b. Tier-4 Multi-port Emergency Proxies Card (with Agy Shield!)
+                // 3. Tier-4 Multi-port Emergency Proxies Card
                 {
                     let em_list = self.route_snap.emergency_proxies.clone();
                     let harvesting = self.route_snap.emergency_harvesting;
-                    let shield_id = if theme.anime {
-                        self.mascot_textures
-                            .as_ref()
-                            .map(|t| t.get(MascotPose::Shield).id())
-                    } else {
-                        None
-                    };
                     let mut run_harvest = false;
                     let mut promote_url: Option<(String, String)> = None;
                     card_frame(ui, theme, |ui| {
                         ui.horizontal(|ui| {
-                            if let Some(sid) = shield_id {
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
-                                draw_radial_glow_mesh(
-                                    ui.painter(),
-                                    r.center(),
-                                    38.0,
-                                    Color32::from_rgba_unmultiplied(ROSE_LIGHT.r(), ROSE_LIGHT.g(), ROSE_LIGHT.b(), 38),
-                                );
-                                ui.painter().image(
-                                    sid,
-                                    r,
-                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                                ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Экстренный резерв (разные порты · Tier 4)")
+                                    .strong()
+                                    .size(12.8)
+                                    .color(TEXT_PRIMARY),
+                            );
+                            if !em_list.is_empty() {
+                                pill(ui, &format!("Живых: {}", em_list.len()), MINT);
+                            } else if harvesting {
+                                pill(ui, "Сканируем...", ROSE_LIGHT);
+                            } else {
+                                pill(ui, "По запросу / авто", SILVER);
                             }
-                            ui.vertical(|ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("4. Экстренный резерв (разные порты)")
-                                            .strong()
-                                            .size(13.0)
-                                            .color(TEXT_PRIMARY),
-                                    );
-                                    if !em_list.is_empty() {
-                                        pill(ui, &format!("Живых: {}", em_list.len()), EMERALD);
-                                    } else if harvesting {
-                                        pill(ui, "Сканируем...", ROSE_LIGHT);
-                                    } else {
-                                        pill(ui, "По запросу / авто", SILVER);
-                                    }
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui
-                                            .add_enabled(
-                                                !harvesting,
-                                                subtle_button(
-                                                    theme,
-                                                    if harvesting { "Поиск..." } else { "Найти" },
-                                                ),
-                                            )
-                                            .clicked()
-                                        {
-                                            run_harvest = true;
-                                        }
-                                    });
-                                });
-                                ui.label(
-                                    RichText::new(
-                                        "Открытые зарубежные HTTP/SOCKS5/SOCKS4a прокси (порты 80, 3128, 8080, 1080 и др.) с проверкой настоящего TLS Google. Включаются сами, если SmartDNS и VPN недоступны.",
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .add_enabled(
+                                        !harvesting,
+                                        subtle_button(
+                                            theme,
+                                            if harvesting { "Поиск..." } else { "↻ Найти" },
+                                        ),
                                     )
-                                    .size(11.1)
-                                    .color(TEXT_MUTED),
-                                );
+                                    .clicked()
+                                {
+                                    run_harvest = true;
+                                }
                             });
                         });
+                        ui.label(
+                            RichText::new(
+                                "Открытые зарубежные HTTP/SOCKS прокси (80, 3128, 8080, 1080 и др.) с проверкой TLS Google.",
+                            )
+                            .size(11.0)
+                            .color(TEXT_MUTED),
+                        );
 
                         if !em_list.is_empty() {
                             ui.add_space(6.0);
@@ -3758,270 +4131,7 @@ impl AgyLinkApp {
                     }
                 }
 
-                ui.add_space(10.0);
-
-                // 2. Free SmartDNS / DoH / SNI pool (24 nodes!)
-                let mut pin_requested: Option<String> = None;
-                card_frame(ui, theme, |ui| {
-                    let providers = self.route_snap.providers.clone();
-                    let ready = self.ready_provider_count();
-                    let penalized = self.penalized_provider_count();
-                    let total_en = providers.iter().filter(|p| p.enabled).count();
-                    let active_name = self
-                        .route_snap
-                        .active_provider
-                        .as_ref()
-                        .map(|(n, _, _)| n.clone());
-
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Пул SmartDNS / DoH / SNI")
-                                .strong()
-                                .size(13.2)
-                                .color(TEXT_PRIMARY),
-                        );
-                        let bcol = if ready >= 2 {
-                            EMERALD
-                        } else if ready == 1 {
-                            ROSE_LIGHT
-                        } else {
-                            TEXT_MUTED
-                        };
-                        pill(ui, &format!("Живых: {ready}/{total_en}"), bcol);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let lbl = if self.route_snap.checking {
-                                "Проверка..."
-                            } else {
-                                "Проверить все"
-                            };
-                            if ui
-                                .add_enabled(!self.route_snap.checking, subtle_button(theme, lbl))
-                                .clicked()
-                            {
-                                self.trigger_probe();
-                            }
-                            if penalized > 0
-                                && ui.add(subtle_button(theme, "Снять штрафы")).clicked()
-                            {
-                                self.reset_penalties_and_recheck(false);
-                            }
-                        });
-                    });
-
-                    ui.label(
-                        RichText::new("Нажмите на любой живой узел, чтобы переключиться именно на него.")
-                            .size(11.2)
-                            .color(TEXT_MUTED),
-                    );
-
-                    if self.route_snap.checking {
-                        ui.add_space(7.0);
-                        draw_probe_progress(
-                            ui,
-                            theme,
-                            self.smooth_probe_progress,
-                            self.route_snap.probe_done,
-                            self.route_snap.probe_total,
-                            ready,
-                            time_s,
-                        );
-                    }
-
-                    ui.add_space(7.0);
-
-                    let mut toggled: Option<(String, bool)> = None;
-                    egui::ScrollArea::vertical()
-                        .id_salt("routes_pool_scroll")
-                        .max_height(255.0)
-                        .show(ui, |ui| {
-                            for (idx, p) in providers.iter().enumerate() {
-                                let is_active = active_name
-                                    .as_deref()
-                                    .map(|a| a.eq_ignore_ascii_case(&p.def.name))
-                                    .unwrap_or(false);
-                                let is_ready =
-                                    p.enabled && matches!(p.state, ProviderState::Ready { .. });
-                                let row_id = ui.id().with(("prov_row", idx));
-                                let hovered = ui
-                                    .ctx()
-                                    .memory(|m| m.data.get_temp::<bool>(row_id))
-                                    .unwrap_or(false);
-                                let act_col = theme.accent;
-                                let row_fill = if is_active {
-                                    Color32::from_rgba_unmultiplied(
-                                        act_col.r(),
-                                        act_col.g(),
-                                        act_col.b(),
-                                        26,
-                                    )
-                                } else if hovered {
-                                    Color32::from_rgba_unmultiplied(255, 255, 255, 10)
-                                } else {
-                                    Color32::from_rgba_unmultiplied(255, 255, 255, 3)
-                                };
-                                let row_stroke = if is_active {
-                                    Stroke::new(
-                                        1.0,
-                                        Color32::from_rgba_unmultiplied(
-                                            act_col.r(),
-                                            act_col.g(),
-                                            act_col.b(),
-                                            95,
-                                        ),
-                                    )
-                                } else {
-                                    Stroke::new(1.0, Color32::TRANSPARENT)
-                                };
-
-                                let row_resp = egui::Frame::NONE
-                                    .fill(row_fill)
-                                    .stroke(row_stroke)
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(egui::Margin::symmetric(8, 4))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            let mut en = p.enabled;
-                                            if ui.checkbox(&mut en, "").changed() {
-                                                toggled = Some((p.def.name.clone(), en));
-                                            }
-                                            let name_display = if p.proven {
-                                                format!("★ {}", p.def.name)
-                                            } else {
-                                                p.def.name.clone()
-                                            };
-                                            let hover = p
-                                                .def
-                                                .doh
-                                                .as_deref()
-                                                .or(p.def.dot.as_deref())
-                                                .or_else(|| p.def.udp.first().map(|s| s.as_str()))
-                                                .or_else(|| {
-                                                    p.def.fallback_sni.first().map(|s| s.as_str())
-                                                })
-                                                .unwrap_or(&p.def.note);
-
-                                            let name_btn = egui::Button::new(
-                                                RichText::new(name_display)
-                                                    .strong()
-                                                    .size(12.4)
-                                                    .color(if p.proven {
-                                                        EMERALD_BRIGHT
-                                                    } else if is_active {
-                                                        theme.accent_soft
-                                                    } else if is_ready {
-                                                        TEXT_PRIMARY
-                                                    } else {
-                                                        TEXT_MUTED
-                                                    }),
-                                            )
-                                            .frame(false);
-                                            let mut resp = ui.add(name_btn);
-                                            if is_ready && !is_active {
-                                                resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                                            }
-                                            if resp.clicked() && is_ready && !is_active {
-                                                pin_requested = Some(p.def.name.clone());
-                                            }
-                                            resp.on_hover_text(if is_ready && !is_active {
-                                                format!(
-                                                    "{}\n{}\nКликните, чтобы выбрать этот узел",
-                                                    p.def.note, hover
-                                                )
-                                            } else {
-                                                format!("{}\n{}", p.def.note, hover)
-                                            });
-
-                                            if is_active {
-                                                pill(ui, "активный", theme.accent_soft);
-                                            } else if p.def.reserve {
-                                                pill(ui, "резерв", TEXT_MUTED);
-                                            }
-
-                                            let penalized_now = p
-                                                .penalized_until
-                                                .map(|t| Instant::now() < t)
-                                                .unwrap_or(false);
-
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if !p.enabled {
-                                                        ui.label(
-                                                            RichText::new("Отключён")
-                                                                .size(11.3)
-                                                                .color(TEXT_MUTED),
-                                                        );
-                                                    } else if let ProviderState::Ready {
-                                                        rtt_ms, ..
-                                                    } = &p.state
-                                                    {
-                                                        let tag = p
-                                                            .state
-                                                            .coverage_tag()
-                                                            .unwrap_or_else(|| "ok".into());
-                                                        draw_ping_bars(ui, *rtt_ms, theme.anime);
-                                                        let col = if penalized_now {
-                                                            ROSE_LIGHT
-                                                        } else {
-                                                            ping_color(*rtt_ms, theme.anime)
-                                                        };
-                                                        let suffix = if penalized_now {
-                                                            " (штраф)"
-                                                        } else {
-                                                            ""
-                                                        };
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "[{tag}] {rtt_ms} мс{suffix}"
-                                                            ))
-                                                            .monospace()
-                                                            .size(11.3)
-                                                            .color(col),
-                                                        );
-                                                    } else {
-                                                        let (st_text, st_color) = match &p.state {
-                                                            ProviderState::Checking
-                                                            | ProviderState::Untested => {
-                                                                ("Проверка...".into(), theme.accent_soft)
-                                                            }
-                                                            ProviderState::NoSubstitution => {
-                                                                ("Не подменяет".into(), TEXT_MUTED)
-                                                            }
-                                                            ProviderState::Failed(err) => {
-                                                                (shorten_end(err, 26), RED)
-                                                            }
-                                                            ProviderState::Ready { .. } => {
-                                                                unreachable!()
-                                                            }
-                                                        };
-                                                        ui.label(
-                                                            RichText::new(st_text)
-                                                                .size(11.3)
-                                                                .color(st_color),
-                                                        );
-                                                    }
-                                                },
-                                            );
-                                        });
-                                    })
-                                    .response;
-                                let is_hov = row_resp.hovered();
-                                ui.ctx().memory_mut(|m| m.data.insert_temp(row_id, is_hov));
-                                ui.add_space(3.0);
-                            }
-                        });
-                    if let Some((name, en)) = toggled {
-                        self.cfg.set_provider_disabled(&name, !en);
-                        self.apply_config_changes(true);
-                    }
-                });
-
-                if let Some(name) = pin_requested {
-                    self.pin_provider_now(&name);
-                }
-
-                ui.add_space(10.0);
+                ui.add_space(9.0);
 
                 // 3. Advanced settings, anti-DPI & manual paths
                 card_frame(ui, theme, |ui| {
@@ -4405,17 +4515,17 @@ impl AgyLinkApp {
 
 fn ambient_target_color(status: TrayStatus, anime: bool) -> Color32 {
     if anime {
-        // Obsidian + Crimson + Silver (no gold!)
+        // Strictly obsidian + mint + crimson + silver (ZERO yellow/gold!)
         match status {
-            TrayStatus::Active => CRIMSON,
+            TrayStatus::Active => MINT,
             TrayStatus::Checking => ROSE_LIGHT,
-            TrayStatus::Error => Color32::from_rgb(190, 24, 58),
-            TrayStatus::Idle => Color32::from_rgb(159, 18, 57),
+            TrayStatus::Error => RED,
+            TrayStatus::Idle => CRIMSON,
         }
     } else {
         match status {
-            TrayStatus::Active => EMERALD,
-            TrayStatus::Checking => AMBER,
+            TrayStatus::Active => MINT,
+            TrayStatus::Checking => CYAN,
             TrayStatus::Error => RED,
             TrayStatus::Idle => CYAN,
         }
@@ -4442,22 +4552,47 @@ fn shortest_angle_diff(from: f32, to: f32) -> f32 {
     diff
 }
 
-fn ping_color(rtt_ms: u64, anime: bool) -> Color32 {
-    if rtt_ms <= 380 {
-        EMERALD
-    } else if rtt_ms <= 750 {
-        if anime { SILVER } else { AMBER }
+fn ping_color(rtt_ms: u64, _anime: bool) -> Color32 {
+    if rtt_ms <= 450 {
+        MINT
+    } else if rtt_ms <= 900 {
+        SILVER
     } else {
         ROSE_LIGHT
     }
 }
 
 fn subtle_button(theme: UiTheme, label: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(label).size(11.6).color(TEXT_PRIMARY))
+    egui::Button::new(RichText::new(label).size(11.2).color(TEXT_PRIMARY))
         .fill(theme.bg_surface)
-        .stroke(Stroke::new(1.0, theme.border))
-        .corner_radius(CornerRadius::same(7))
-        .min_size(Vec2::new(0.0, 25.0))
+        .stroke(Stroke::new(1.0, theme.border_hi))
+        .corner_radius(CornerRadius::same(4))
+        .min_size(Vec2::new(0.0, 24.0))
+}
+
+fn draw_left_accent_stripe(painter: &egui::Painter, rect: Rect, color: Color32) {
+    painter.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(rect.left() + 0.5, rect.top() + 2.0),
+            Pos2::new(rect.left() + 3.5, rect.bottom() - 2.0),
+        ),
+        CornerRadius::same(1),
+        color,
+    );
+}
+
+fn draw_diagonal_stripes(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let clipped = painter.with_clip_rect(rect);
+    let step = 14.0;
+    let h = rect.height();
+    let mut x = rect.left() - h;
+    while x < rect.right() + h {
+        clipped.line_segment(
+            [Pos2::new(x, rect.bottom()), Pos2::new(x + h, rect.top())],
+            Stroke::new(4.5, color),
+        );
+        x += step;
+    }
 }
 
 fn filter_chip(
@@ -4706,7 +4841,7 @@ fn draw_gradient_cta_button(
     if *hover_t > 0.02 {
         p.rect_filled(
             visual_rect.expand(2.0),
-            CornerRadius::same(10),
+            CornerRadius::same(7),
             Color32::from_rgba_unmultiplied(
                 border_col.r(),
                 border_col.g(),
@@ -4716,7 +4851,7 @@ fn draw_gradient_cta_button(
         );
     }
 
-    draw_rounded_gradient_rect(p, visual_rect, 8.0, c_l, c_r);
+    draw_rounded_gradient_rect(p, visual_rect, 5.0, c_l, c_r);
 
     if *hover_t > 0.05 || !enabled {
         let phase = (time_s * 0.95).fract();
@@ -4730,7 +4865,7 @@ fn draw_gradient_cta_button(
         draw_rounded_gradient_rect(
             p,
             sheen_rect,
-            7.0,
+            4.0,
             Color32::from_rgba_unmultiplied(255, 255, 255, 0),
             Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
         );
@@ -4738,7 +4873,7 @@ fn draw_gradient_cta_button(
 
     p.rect_stroke(
         visual_rect,
-        CornerRadius::same(8),
+        CornerRadius::same(5),
         Stroke::new(
             1.0,
             Color32::from_rgba_unmultiplied(
@@ -4751,7 +4886,7 @@ fn draw_gradient_cta_button(
         egui::StrokeKind::Inside,
     );
 
-    let font_size = if label.chars().count() > 16 { 11.8 } else { 12.8 };
+    let font_size = if label.chars().count() > 16 { 11.6 } else { 12.6 };
     p.text(
         visual_rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -4763,10 +4898,52 @@ fn draw_gradient_cta_button(
     enabled && resp.clicked()
 }
 
+fn draw_centered_sidebar_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    fill: Color32,
+    border: Color32,
+    text_col: Color32,
+) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let visual = if pressed { rect.shrink(1.0) } else { rect };
+    let bg = if hovered {
+        lerp_color(fill, Color32::WHITE, 0.08)
+    } else {
+        fill
+    };
+    let brd = if hovered {
+        lerp_color(border, Color32::WHITE, 0.22)
+    } else {
+        border
+    };
+    let p = ui.painter();
+    p.rect_filled(visual, CornerRadius::same(5), bg);
+    p.rect_stroke(
+        visual,
+        CornerRadius::same(5),
+        Stroke::new(1.0, brd),
+        egui::StrokeKind::Inside,
+    );
+    p.text(
+        visual.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(11.8),
+        text_col,
+    );
+    resp.clicked()
+}
+
 fn draw_kpi_tile(
     ui: &mut egui::Ui,
     theme: UiTheme,
-    width: f32,
     label: &str,
     value: &str,
     value_col: Color32,
@@ -4774,27 +4951,80 @@ fn draw_kpi_tile(
     egui::Frame::NONE
         .fill(theme.bg_card)
         .stroke(Stroke::new(1.0, theme.border))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(5))
         .inner_margin(egui::Margin::symmetric(6, 7))
         .show(ui, |ui| {
-            ui.set_width((width - 14.0).max(48.0));
+            ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
                 ui.label(
                     RichText::new(label)
                         .monospace()
-                        .size(9.5)
+                        .size(9.4)
                         .color(TEXT_MUTED),
                 );
-                ui.add_space(1.0);
+                ui.add_space(2.0);
                 ui.label(
                     RichText::new(value)
                         .strong()
                         .monospace()
-                        .size(14.0)
+                        .size(15.0)
                         .color(value_col),
                 );
             });
         });
+}
+
+fn draw_tier_slot(
+    ui: &mut egui::Ui,
+    theme: UiTheme,
+    title: &str,
+    value: &str,
+    accent: Color32,
+    tip: &str,
+    clickable: bool,
+) -> bool {
+    let resp = egui::Frame::NONE
+        .fill(theme.bg_surface)
+        .stroke(Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 65),
+        ))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(egui::Margin::symmetric(9, 5))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(title)
+                        .monospace()
+                        .size(9.4)
+                        .color(TEXT_MUTED),
+                );
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    let (dr, _) = ui.allocate_exact_size(Vec2::new(6.0, 6.0), Sense::hover());
+                    ui.painter().circle_filled(dr.center(), 2.6, accent);
+                    ui.label(
+                        RichText::new(value)
+                            .strong()
+                            .size(11.3)
+                            .color(accent),
+                    );
+                });
+            });
+        })
+        .response;
+    let inter = if clickable {
+        let r = ui.interact(resp.rect, ui.id().with(("tier_slot", title)), Sense::click());
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        r.on_hover_text(tip).clicked()
+    } else {
+        resp.on_hover_text(tip);
+        false
+    };
+    inter
 }
 
 fn draw_segmented_bar(
@@ -4807,12 +5037,12 @@ fn draw_segmented_bar(
     segments: usize,
 ) {
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.spacing_mut().item_spacing.y = 5.0;
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(label)
                     .monospace()
-                    .size(10.2)
+                    .size(10.0)
                     .color(TEXT_MUTED),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -4820,28 +5050,30 @@ fn draw_segmented_bar(
                     RichText::new(value_text)
                         .strong()
                         .monospace()
-                        .size(13.0)
+                        .size(12.8)
                         .color(color),
                 );
             });
         });
         let w = ui.available_width();
-        let h = 8.0;
+        let h = 9.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
         let p = ui.painter();
         let gap = 3.0;
         let segs = segments.max(1);
         let seg_w = ((w - gap * (segs - 1) as f32) / segs as f32).max(4.0);
         let lit = ((frac.clamp(0.0, 1.0)) * segs as f32).round() as usize;
+        let empty_fill = Color32::from_rgb(24, 30, 42);
+        let empty_stroke = Stroke::new(1.0, theme.border);
         for i in 0..segs {
             let x = rect.left() + i as f32 * (seg_w + gap);
             let r = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(seg_w, h));
-            let fill = if i < lit {
-                color
+            if i < lit {
+                p.rect_filled(r, CornerRadius::same(2), color);
             } else {
-                theme.bg_surface
-            };
-            p.rect_filled(r, CornerRadius::same(2), fill);
+                p.rect_filled(r, CornerRadius::same(2), empty_fill);
+                p.rect_stroke(r, CornerRadius::same(2), empty_stroke, egui::StrokeKind::Inside);
+            }
         }
     });
 }
@@ -4903,7 +5135,7 @@ fn draw_emblem_brand_badge(
 ) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(7), theme.bg_card);
+    p.rect_filled(rect, CornerRadius::same(5), theme.bg_card);
     let breath = (time_s * 2.2).sin() * 0.5 + 0.5;
     draw_radial_glow_mesh(
         p,
@@ -4918,7 +5150,7 @@ fn draw_emblem_brand_badge(
     );
     p.rect_stroke(
         rect,
-        CornerRadius::same(7),
+        CornerRadius::same(5),
         Stroke::new(
             1.0,
             Color32::from_rgba_unmultiplied(ambient.r(), ambient.g(), ambient.b(), 140),
@@ -4932,48 +5164,6 @@ fn draw_emblem_brand_badge(
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
         Color32::WHITE,
     );
-}
-
-fn draw_tier_chip(ui: &mut egui::Ui, theme: UiTheme, label: &str, color: Color32, tip: &str) {
-    let resp = egui::Frame::NONE
-        .fill(theme.bg_surface)
-        .stroke(Stroke::new(
-            1.0,
-            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 75),
-        ))
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(egui::Margin::symmetric(7, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let (dr, _) = ui.allocate_exact_size(Vec2::new(6.0, 6.0), Sense::hover());
-                ui.painter().circle_filled(dr.center(), 2.5, color);
-                ui.label(RichText::new(label).size(10.8).color(color));
-            });
-        })
-        .response;
-    resp.on_hover_text(tip);
-}
-
-fn draw_tier_chip_clickable(
-    ui: &mut egui::Ui,
-    theme: UiTheme,
-    label: &str,
-    color: Color32,
-    tip: &str,
-) -> bool {
-    let btn = egui::Button::new(RichText::new(label).size(10.8).color(color))
-        .fill(theme.bg_surface)
-        .stroke(Stroke::new(
-            1.0,
-            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 105),
-        ))
-        .corner_radius(CornerRadius::same(7))
-        .min_size(Vec2::new(0.0, 21.0));
-    ui.add(btn)
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(tip)
-        .clicked()
 }
 
 fn draw_mini_brand_badge(
@@ -5151,8 +5341,8 @@ fn draw_toast_bar(ui: &mut egui::Ui, ok: bool, message: &str, fade: f32) -> bool
             1.0,
             Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (85.0 * f) as u8),
         ))
-        .corner_radius(CornerRadius::same(9))
-        .inner_margin(egui::Margin::symmetric(10, 7))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -5200,13 +5390,19 @@ fn hero_card_frame(
     let resp = egui::Frame::NONE
         .fill(theme.bg_card)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(12.0)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin {
+            left: 15,
+            right: 13,
+            top: 12,
+            bottom: 12,
+        })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add_contents(ui);
         });
     let r = resp.response.rect;
+    draw_left_accent_stripe(ui.painter(), r, accent);
     ui.painter().line_segment(
         [
             Pos2::new(r.min.x + 12.0, r.min.y + 0.8),
@@ -5214,7 +5410,7 @@ fn hero_card_frame(
         ],
         Stroke::new(
             1.0,
-            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 72),
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 80),
         ),
     );
 }
@@ -5223,7 +5419,7 @@ fn card_frame(ui: &mut egui::Ui, theme: UiTheme, add_contents: impl FnOnce(&mut 
     egui::Frame::NONE
         .fill(theme.bg_card)
         .stroke(Stroke::new(1.0, theme.border))
-        .corner_radius(CornerRadius::same(9))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(11.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -5232,18 +5428,18 @@ fn card_frame(ui: &mut egui::Ui, theme: UiTheme, add_contents: impl FnOnce(&mut 
 }
 
 fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
-    let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 24);
+    let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 22);
     egui::Frame::NONE
         .fill(bg)
         .stroke(Stroke::new(
             1.0,
-            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 85),
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 90),
         ))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(7, 2))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            ui.label(RichText::new(text).size(11.0).color(color));
+            ui.label(RichText::new(text).monospace().size(10.4).color(color));
         });
 }
 
@@ -5314,4 +5510,21 @@ fn configure_fonts_and_theme(ctx: &egui::Context, theme: UiTheme) {
             .insert(0, "consolas".to_owned());
     }
     ctx.set_fonts(fonts);
+}
+
+fn save_color_image_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let w = std::io::BufWriter::new(file);
+    let mut enc = png::Encoder::new(w, image.size[0] as u32, image.size[1] as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+    let mut raw = Vec::with_capacity(image.pixels.len() * 4);
+    for px in &image.pixels {
+        raw.extend_from_slice(&px.to_array());
+    }
+    writer.write_image_data(&raw).map_err(|e| e.to_string())
 }

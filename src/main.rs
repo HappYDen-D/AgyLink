@@ -183,12 +183,25 @@ fn main() -> ExitCode {
         return run_cli_scoped(&args[pos + 1..]);
     }
 
-    let _single_instance = match win_env::acquire_single_instance() {
-        Some(guard) => guard,
-        None => return ExitCode::SUCCESS,
+    let preview_arg = args
+        .iter()
+        .find(|a| *a == "--ui-preview" || a.starts_with("--ui-preview="))
+        .cloned();
+    let snap_out = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--ui-snap="))
+        .map(std::path::PathBuf::from);
+    let preview_mode = preview_arg.is_some() || snap_out.is_some();
+    let _single_instance = if preview_mode {
+        None
+    } else {
+        match win_env::acquire_single_instance() {
+            Some(guard) => Some(guard),
+            None => return ExitCode::SUCCESS,
+        }
     };
 
-    let start_minimized = args.iter().any(|a| a == "--minimized");
+    let start_minimized = !preview_mode && args.iter().any(|a| a == "--minimized");
 
     let rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
@@ -200,8 +213,8 @@ fn main() -> ExitCode {
     let (rgba, width, height) = tray::make_window_icon_rgba();
     let viewport = egui::ViewportBuilder::default()
         .with_title("AgyLink // Route Switchboard")
-        .with_inner_size([920.0, 620.0])
-        .with_min_inner_size([800.0, 540.0])
+        .with_inner_size([1080.0, 680.0])
+        .with_min_inner_size([940.0, 610.0])
         .with_icon(egui::IconData {
             rgba,
             width,
@@ -217,7 +230,15 @@ fn main() -> ExitCode {
     match eframe::run_native(
         "AgyLink",
         options,
-        Box::new(move |cc| Ok(Box::new(ui::AgyLinkApp::new(cc, rt, start_minimized)))),
+        Box::new(move |cc| {
+            Ok(Box::new(ui::AgyLinkApp::new(
+                cc,
+                rt,
+                start_minimized,
+                preview_arg.as_deref(),
+                snap_out,
+            )))
+        }),
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
