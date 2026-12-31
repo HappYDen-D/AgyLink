@@ -212,7 +212,7 @@ fn main() -> ExitCode {
 
     let (rgba, width, height) = tray::make_window_icon_rgba();
     let viewport = egui::ViewportBuilder::default()
-        .with_title("AgyLink // Route Switchboard")
+        .with_title(win_env::WINDOW_TITLE)
         .with_inner_size([1080.0, 680.0])
         .with_min_inner_size([940.0, 610.0])
         .with_icon(egui::IconData {

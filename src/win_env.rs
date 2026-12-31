@@ -4,6 +4,9 @@ use std::path::PathBuf;
 /// Same 11-byte length as `https_proxy`; leaves system `HTTPS_PROXY` completely untouched.
 pub const PROXY_ENV_NAME: &str = "AG_LS_PROXY";
 
+/// Exact Win32 window title shared across viewport creation, single-instance activation, and tray wake/quit.
+pub const WINDOW_TITLE: &str = "AgyLink // Route Switchboard";
+
 const AUTOSTART_VALUE_NAME: &str = "AgyLink";
 
 #[cfg(windows)]
@@ -12,19 +15,21 @@ mod imp {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, INVALID_HANDLE_VALUE,
+        CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HWND, INVALID_HANDLE_VALUE,
+        LPARAM,
     };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateMutexW, OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
-        PROCESS_TERMINATE,
+        CreateMutexW, GetCurrentProcessId, OpenProcess, TerminateProcess, WaitForSingleObject,
+        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, IsWindowVisible, SendMessageTimeoutW, SetForegroundWindow, ShowWindow,
-        HWND_BROADCAST, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, WM_SETTINGCHANGE,
+        EnumWindows, FindWindowW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+        PostMessageW, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, HWND_BROADCAST,
+        SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_SETTINGCHANGE,
     };
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE};
     use winreg::RegKey;
@@ -41,6 +46,82 @@ mod imp {
         }
     }
 
+    struct EnumSearch {
+        pid: u32,
+        found: HWND,
+    }
+
+    unsafe extern "system" fn enum_own_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = &mut *(lparam as *mut EnumSearch);
+        let mut wpid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut wpid);
+        if wpid != state.pid {
+            return 1;
+        }
+        let mut buf = [0u16; 128];
+        let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if len > 0 {
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+            if title.contains("AgyLink") {
+                state.found = hwnd;
+                return 0;
+            }
+        }
+        1
+    }
+
+    fn find_own_main_hwnd() -> HWND {
+        let mut search = EnumSearch {
+            pid: unsafe { GetCurrentProcessId() },
+            found: std::ptr::null_mut(),
+        };
+        unsafe {
+            EnumWindows(Some(enum_own_window_proc), &mut search as *mut EnumSearch as LPARAM);
+        }
+        if !search.found.is_null() {
+            return search.found;
+        }
+        find_any_main_hwnd()
+    }
+
+    fn find_any_main_hwnd() -> HWND {
+        for candidate in [WINDOW_TITLE, "AgyLink"] {
+            let title = to_wide_null(candidate);
+            let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+            if !hwnd.is_null() {
+                return hwnd;
+            }
+        }
+        std::ptr::null_mut()
+    }
+
+    pub fn show_main_window() -> bool {
+        let hwnd = find_own_main_hwnd();
+        if hwnd.is_null() {
+            return false;
+        }
+        unsafe {
+            ShowWindow(hwnd, SW_SHOW);
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+        true
+    }
+
+    /// Wakes a hidden Win32 window belonging to this process and posts `WM_CLOSE` so `winit`/`eframe`
+    /// immediately exits sleep and runs clean shutdown (dropping `TrayIcon` without ghost icons).
+    pub fn post_close_main_window() -> bool {
+        let hwnd = find_own_main_hwnd();
+        if hwnd.is_null() {
+            return false;
+        }
+        unsafe {
+            ShowWindow(hwnd, SW_SHOW);
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+        true
+    }
+
     /// Ensures only one GUI instance of AgyLink runs per user session.
     /// If another instance is already running (even hidden in the tray), activates its window and returns `None`.
     pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
@@ -52,8 +133,7 @@ mod imp {
             }
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 CloseHandle(handle);
-                let title = to_wide_null("AgyLink");
-                let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+                let hwnd = find_any_main_hwnd();
                 if !hwnd.is_null() {
                     ShowWindow(hwnd, SW_SHOW);
                     ShowWindow(hwnd, SW_RESTORE);
@@ -66,11 +146,8 @@ mod imp {
     }
 
     pub fn is_main_window_visible() -> bool {
-        let title = to_wide_null("AgyLink");
-        unsafe {
-            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-            !hwnd.is_null() && IsWindowVisible(hwnd) != 0
-        }
+        let hwnd = find_own_main_hwnd();
+        !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) != 0 }
     }
 
     /// Reads Windows Internet Settings system proxy if enabled (e.g. set by v2rayN / Hiddify / Clash).
@@ -366,6 +443,12 @@ mod imp {
     }
     pub fn is_main_window_visible() -> bool {
         true
+    }
+    pub fn show_main_window() -> bool {
+        true
+    }
+    pub fn post_close_main_window() -> bool {
+        false
     }
     pub fn get_windows_system_proxy() -> Option<String> {
         None

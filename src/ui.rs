@@ -1892,9 +1892,12 @@ impl AgyLinkApp {
         if ctx.wants_keyboard_input() {
             return;
         }
+        let mut quit_now = false;
         ctx.input(|i| {
             if i.modifiers.ctrl {
-                if i.key_pressed(Key::Num1) {
+                if i.key_pressed(Key::Q) {
+                    quit_now = true;
+                } else if i.key_pressed(Key::Num1) {
                     self.tab = ActiveTab::Home;
                 } else if i.key_pressed(Key::Num2) {
                     self.tab = ActiveTab::Routes;
@@ -1910,10 +1913,21 @@ impl AgyLinkApp {
                 self.notice = None;
             }
         });
+        if quit_now {
+            self.clean_exit();
+        }
     }
 }
 
 impl eframe::App for AgyLinkApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.force_exit = true;
+        self.stop_proxy();
+        self.tray = None;
+        // Exit immediately so tokio::runtime::Runtime::drop never blocks waiting on background probes/scans.
+        std::process::exit(0);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_tray();
         self.poll_busy_op();
@@ -2240,7 +2254,7 @@ impl AgyLinkApp {
     fn draw_bottom_status_bar(&self, ui: &mut egui::Ui, theme: UiTheme) {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Ctrl+R проверить  ·  Ctrl+Shift+R сменить узел  ·  Ctrl+1/2/3 вкладки")
+                RichText::new("Ctrl+R проверить  ·  Ctrl+Shift+R узел  ·  Ctrl+1/2/3 вкладки  ·  Ctrl+Q выход")
                     .monospace()
                     .size(10.3)
                     .color(TEXT_MUTED),
@@ -2342,6 +2356,25 @@ impl AgyLinkApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let quit_btn = egui::Button::new(
+                    RichText::new("Выход").size(11.0).color(ROSE_LIGHT),
+                )
+                .fill(Color32::from_rgba_unmultiplied(CRIMSON.r(), CRIMSON.g(), CRIMSON.b(), 18))
+                .stroke(Stroke::new(
+                    1.0,
+                    Color32::from_rgba_unmultiplied(CRIMSON.r(), CRIMSON.g(), CRIMSON.b(), 95),
+                ))
+                .corner_radius(CornerRadius::same(5))
+                .min_size(Vec2::new(0.0, 26.0));
+                if ui
+                    .add(quit_btn)
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text("Полностью выйти из AgyLink и остановить прокси (Ctrl+Q)")
+                    .clicked()
+                {
+                    self.clean_exit();
+                }
+
                 let style_lbl = if self.cfg.anime_mascot { "★" } else { "◎" };
                 let style_tip = if self.cfg.anime_mascot {
                     "Панель с Agy включена — нажмите для минималистичного режима"

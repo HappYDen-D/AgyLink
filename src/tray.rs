@@ -88,12 +88,20 @@ impl AppTray {
                     ctx_menu.request_repaint();
                     None
                 } else if ev.id == id_quit {
-                    // Mark quit flag and wake the Win32 event loop immediately so TrayIcon drops cleanly.
+                    // 1. Mark quit flag so any frame immediately calls clean_exit() (dropping TrayIcon).
                     quit_flag.store(true, Ordering::SeqCst);
+                    let _ = tx_menu.send(TrayAction::Quit);
+                    // 2. Wake Win32 event loop directly via real WM_CLOSE (winit sleeps while hidden!).
+                    crate::win_env::post_close_main_window();
                     ctx_menu.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx_menu.send_viewport_cmd(egui::ViewportCommand::Close);
                     ctx_menu.request_repaint();
-                    Some(TrayAction::Quit)
+                    // 3. Hard guarantee: if the GUI thread still didn't exit within 450ms, terminate cleanly.
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(450));
+                        std::process::exit(0);
+                    });
+                    None
                 } else {
                     None
                 };
@@ -132,30 +140,11 @@ impl AppTray {
 }
 
 fn wake_window(ctx: &egui::Context) {
+    crate::win_env::show_main_window();
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     ctx.request_repaint();
-    #[cfg(windows)]
-    {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
-        };
-        let wide: Vec<u16> = OsStr::new("AgyLink")
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        unsafe {
-            let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
-            if !hwnd.is_null() {
-                ShowWindow(hwnd, SW_SHOW);
-                ShowWindow(hwnd, SW_RESTORE);
-                SetForegroundWindow(hwnd);
-            }
-        }
-    }
 }
 
 /// Crisp RGBA brand emblem for the application window titlebar / taskbar (matches embedded `.ico`).

@@ -29,7 +29,7 @@
 
 <p>
   <a href="https://github.com/HappYDen-D/AgyLink/releases/latest/download/agy-link.exe">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD%20AGY--LINK.EXE%20(v0.3.0)-20df9f?style=for-the-badge&labelColor=0a0d12" alt="Download agy-link.exe" height="36" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD%20AGY--LINK.EXE%20(v0.3.1)-20df9f?style=for-the-badge&labelColor=0a0d12" alt="Download agy-link.exe" height="36" />
   </a>
 </p>
 
